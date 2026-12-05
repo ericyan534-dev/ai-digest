@@ -377,3 +377,22 @@ def test_title_link_uses_the_first_source_only() -> None:
         )
     )
     assert "later.example" not in email.render_email_html(d)
+
+
+def test_reason_is_shown_for_lead_top_and_update_items() -> None:
+    reason = 'Earlier: "Acme teases Orion", 1 December issue.'
+    lead = item(1, "lead", "Lead", reason=reason, paragraphs=["A paragraph."])
+    top = item(2, "top", "Top", reason=reason, points=[Point(label="Claim", text="A claim.")])
+    update = item(3, "update", "Followed up", reason=reason)
+    d = doc(
+        lead,
+        [
+            IssueSection(key="top", heading="Top stories", items=[top]),
+            IssueSection(key="updates", heading="Updates", items=[update]),
+        ],
+    )
+    html = email.render_email_html(d)
+    assert html.count("Earlier: &quot;Acme teases Orion&quot;, 1 December issue.") == 3
+    assert "font-size:13px;line-height:1.5;color:#666666;margin:" in html
+    body = text.render_email_text(d)
+    assert body.count(reason) == 3

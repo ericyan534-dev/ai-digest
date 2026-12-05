@@ -252,3 +252,14 @@ async def test_insert_missing_items_never_changes_an_existing_row(repo: Repo) ->
     [back] = await repo.get_items_by_ids([real.id])
     assert back.title == real.title and back.raw == real.raw and back.metrics == {"upvotes": 7}
     assert len(await repo.get_items_by_ids([other.id])) == 1
+
+
+async def test_get_discussions_returns_counts_and_comments(repo: Repo) -> None:
+    from aidigest.ingest.enrich_store import get_discussions
+
+    first, second = _item(1), _item(2)
+    await repo.upsert_items([first, second])
+    comments = [{"author": "a", "text": "A comment.", "points": 2, "depth": 0}]
+    await save_discussion(repo, first.id, 40, comments)
+    assert await get_discussions(repo, [first.id, second.id]) == {first.id: (40, comments)}
+    assert await get_discussions(repo, []) == {}

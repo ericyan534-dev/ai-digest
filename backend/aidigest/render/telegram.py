@@ -50,6 +50,11 @@ def _detail(item: IssueItem) -> str:
     return ""
 
 
+def _earlier(item: IssueItem) -> str:
+    """The earlier-coverage line carried by lead, top and update items (papers fold it into the detail)."""
+    return item.reason if item.kind in ("lead", "top", "update") else ""
+
+
 def _title(item: IssueItem) -> str:
     return f"Update: {item.title}" if item.kind == "update" else item.title
 
@@ -76,6 +81,8 @@ def render_markdown(doc: IssueDocument, *, site_url: str | None = None) -> str:
     if doc.lead is not None:
         out += [f"{common.rank_label(doc.lead.rank)} {title_link(doc.lead)}", ""]
         out += [f"{_md(text)}\n" for text in _lead_body(doc.lead)]
+        if _earlier(doc.lead):
+            out += [f"{_md(_earlier(doc.lead))}\n"]
     for section in doc.sections:
         if not section.items:
             continue
@@ -84,8 +91,8 @@ def render_markdown(doc: IssueDocument, *, site_url: str | None = None) -> str:
             out += [_md(section.intro), ""]
         for item in sorted(section.items, key=lambda i: i.rank):
             line = f"{common.rank_label(item.rank)} {title_link(item)}"
-            detail = _detail(item)
-            out.append(f"{line}\n{_md(detail)}" if detail else line)
+            lines = [line] + [_md(t) for t in (_detail(item), _earlier(item)) if t]
+            out.append("\n".join(lines))
             out.append("")
     out.append(_md(common.status_sentence(doc)))
     safe_site = common.safe_url(site_url) if site_url else None
@@ -134,10 +141,12 @@ def _link(url: str | None, text: str) -> str:
 
 def _item_block(item: IssueItem, limit: int, prefix: str = "") -> str:
     url = common.first_link(item)
+    earlier = _cut(_earlier(item), limit // 4)
 
     def build(title: str, detail: str) -> str:
         head = f"{prefix}<b>{common.rank_label(item.rank)}</b> {_link(url, title)}"
-        return f"{head}\n<i>{escape(detail)}</i>" if detail else head
+        block = f"{head}\n<i>{escape(detail)}</i>" if detail else head
+        return f"{block}\n<i>{escape(earlier)}</i>" if earlier else block
 
     return _fit(build, _title(item), _detail(item), limit)
 
@@ -145,10 +154,12 @@ def _item_block(item: IssueItem, limit: int, prefix: str = "") -> str:
 def _lead_block(item: IssueItem, limit: int) -> str:
     url = common.first_link(item)
     body = "\n\n".join(_lead_body(item))
+    earlier = _cut(_earlier(item), limit // 4)
 
     def build(title: str, detail: str) -> str:
         head = f"<b>{common.rank_label(item.rank)}</b> {_link(url, title)}"
-        return f"{head}\n\n{escape(detail)}" if detail else head
+        block = f"{head}\n\n{escape(detail)}" if detail else head
+        return f"{block}\n\n<i>{escape(earlier)}</i>" if earlier else block
 
     return _fit(build, item.title, body, limit)
 

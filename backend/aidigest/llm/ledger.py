@@ -42,6 +42,8 @@ class CallLedger(Protocol):
 
     async def spent_since(self, since: datetime) -> float: ...
 
+    async def spent_in_run(self, run_id: str) -> float: ...
+
 
 @contextmanager
 def run_scope(run_id: str) -> Iterator[None]:
@@ -77,6 +79,9 @@ class MemoryLedger:
     async def spent_since(self, since: datetime) -> float:
         return sum(c.cost_usd for c in self.calls if c.at >= since)
 
+    async def spent_in_run(self, run_id: str) -> float:
+        return sum(c.cost_usd for c in self.calls if c.run_id == run_id)
+
 
 class DbLedger:
     """Ledger backed by the ``llm_calls`` table."""
@@ -111,6 +116,15 @@ class DbLedger:
         async with repo.connection() as conn:
             cur = await conn.execute(
                 "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls WHERE at >= %s", (since,)
+            )
+            row = await cur.fetchone()
+        return float(row[0]) if row else 0.0
+
+    async def spent_in_run(self, run_id: str) -> float:
+        repo = await self._get_repo()
+        async with repo.connection() as conn:
+            cur = await conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls WHERE run_id = %s", (run_id,)
             )
             row = await cur.fetchone()
         return float(row[0]) if row else 0.0

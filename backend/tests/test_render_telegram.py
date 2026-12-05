@@ -191,3 +191,23 @@ def test_long_section_heading_is_capped() -> None:
     chunks = telegram.render_html_chunks(d, limit=600)
     assert all(telegram.visible_length(c) <= 600 for c in chunks)
     assert all(balanced(c) for c in chunks)
+
+
+def test_reason_is_shown_for_lead_top_and_update_items_but_papers_keep_theirs() -> None:
+    reason = 'Earlier: "Acme teases Orion", 1 December issue.'
+    lead = item(1, "lead", "Lead", reason=reason, paragraphs=["A paragraph that is long enough."])
+    top = item(2, "top", "Top", reason=reason, points=[Point(label="Claim", text="A claim.")])
+    update = item(3, "update", "Followed up", reason=reason)
+    paper = item(4, "paper", "Paper", meta="arXiv 1", reason="why for you")
+    d = doc(
+        lead,
+        [
+            IssueSection(key="top", heading="Top stories", items=[top]),
+            IssueSection(key="updates", heading="Updates", items=[update, paper]),
+        ],
+    )
+    md = telegram.render_markdown(d)
+    assert md.count(reason) == 3 and "arXiv 1 \u00b7 why for you" in md
+    html_text = "\n".join(telegram.render_html_chunks(d))
+    assert html_text.count("Earlier: &quot;Acme teases Orion&quot;, 1 December issue.") == 3
+    assert "arXiv 1 \u00b7 why for you" in html_text

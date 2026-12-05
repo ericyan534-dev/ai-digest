@@ -11,6 +11,10 @@ include = ["aidigest*"]
 
 [tool.setuptools.package-data]
 "aidigest.issue" = ["schema/*.json"]
+"aidigest.issue.prompts" = ["*.md"]
+"aidigest.events.prompts" = ["*.md"]
+"aidigest.measure.prompts" = ["*.md"]
+"aidigest.generate.prompts" = ["*.md"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

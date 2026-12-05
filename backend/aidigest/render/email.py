@@ -101,6 +101,11 @@ def _source_links(item: IssueItem) -> str:
     return _DOT.join(_link(url, label, _META_LINK) for label, url in common.source_links(item))
 
 
+def _reason(item: IssueItem, margin: str = "6px 0 0") -> str:
+    """The earlier-coverage line, in the meta style after the body."""
+    return f'<p style="{_META}margin:{margin};">{_e(item.reason)}</p>' if item.reason else ""
+
+
 def _lead(item: IssueItem) -> str:
     out = [
         f'<p class="lead" style="{_FONT}font-size:26px;line-height:1.15;font-weight:700;letter-spacing:-0.02em;'
@@ -112,6 +117,7 @@ def _lead(item: IssueItem) -> str:
         out.append(
             f'<p style="{_BODY}margin:0 0 12px;"><b>Not yet verified.</b> {_e(item.caveat)}</p>'
         )
+    out.append(_reason(item, "0 0 6px"))
     links = _source_links(item)
     if links:
         out.append(f'<p style="{_META}margin:0;">{links}</p>')
@@ -127,6 +133,7 @@ def _top(item: IssueItem, feedback_base: str | None) -> str:
     ]
     if item.caveat:
         parts.append(f'<p style="{_BODY}margin:0 0 4px;"><b>Caveat.</b> {_e(item.caveat)}</p>')
+    parts.append(_reason(item))
     meta = [_e(common.first_domain(item))] if item.sources else []
     more = _feedback_url(feedback_base, event=item.event_id, signal="more")
     less = _feedback_url(feedback_base, event=item.event_id, signal="less")
@@ -165,7 +172,8 @@ def _item(item: IssueItem, feedback_base: str | None) -> str:
     if item.kind == "brief":
         return _row(item.rank, _one_line(item), gap=10)
     if item.kind == "update":
-        return _row(item.rank, _one_line(item, prefix="<b>Update:</b> "), gap=10)
+        body = _one_line(item, prefix="<b>Update:</b> ") + _reason(item, "2px 0 0")
+        return _row(item.rank, body, gap=10)
     if item.kind == "paper":
         return _titled(item, [item.meta, item.reason])
     if item.kind == "pulse":

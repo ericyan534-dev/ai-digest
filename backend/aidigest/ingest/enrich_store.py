@@ -180,8 +180,26 @@ async def ids_needing_discussion(
     return set(ids) - fresh
 
 
+async def get_discussions(
+    repo: Repo, item_ids: list[str]
+) -> dict[str, tuple[int, list[dict[str, Any]]]]:
+    """Stored discussions by item id: (total comments, the stored top comments).
+
+    Items without a stored discussion are absent.
+    """
+    if not item_ids:
+        return {}
+    async with repo.connection() as conn:
+        cur = await conn.execute(
+            "SELECT item_id, n_comments, comments FROM item_discussions WHERE item_id = ANY(%s)",
+            (item_ids,),
+        )
+        return {r[0]: (int(r[1]), list(r[2] or [])) for r in await cur.fetchall()}
+
+
 __all__ = [
     "backfill_identity_keys",
+    "get_discussions",
     "ids_needing_discussion",
     "items_needing_full_text",
     "record_metrics",

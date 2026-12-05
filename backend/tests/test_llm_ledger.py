@@ -94,3 +94,18 @@ async def test_db_ledger_round_trip(repo) -> None:  # type: ignore[no-untyped-de
         cur = await conn.execute("SELECT run_id, stage, ok FROM llm_calls")
         rows = await cur.fetchall()
     assert rows == [("r1", "item_extract", True)] * 2
+
+
+async def test_memory_ledger_spent_in_run() -> None:
+    from datetime import UTC, datetime
+
+    from aidigest.llm.ledger import LLMCall, MemoryLedger, run_scope
+
+    ledger = MemoryLedger()
+    with run_scope("run-a"):
+        await ledger.record(LLMCall(at=datetime.now(UTC), model="m", cost_usd=0.25))
+        await ledger.record(LLMCall(at=datetime.now(UTC), model="m", cost_usd=0.5))
+    with run_scope("run-b"):
+        await ledger.record(LLMCall(at=datetime.now(UTC), model="m", cost_usd=1.0))
+    assert await ledger.spent_in_run("run-a") == 0.75
+    assert await ledger.spent_in_run("none") == 0.0
