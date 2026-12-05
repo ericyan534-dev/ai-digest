@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections import Counter
 from collections.abc import Awaitable
 from contextlib import nullcontext
 from datetime import date
@@ -123,6 +124,12 @@ async def _verified_trend(trend: str, packs: list[Pack], llm: LLMClient, notes: 
     return " ".join(u.text for u in units if u.key not in problems)
 
 
+def _lead_failed(reasons: Counter[str]) -> str:
+    """`lead_failed:length=2,verification=1`: why the lead's candidates were lost."""
+    detail = ",".join(f"{name}={count}" for name, count in sorted(reasons.items()))
+    return f"lead_failed:{detail}" if detail else "lead_failed"
+
+
 def _promote(item: IssueItem, pack: Pack) -> IssueItem | None:
     """A top story as a lead: its points become paragraphs, and a Caveat point the caveat.
 
@@ -177,6 +184,8 @@ async def _write_day(
         if slot.placement in ("lead", "top"):
             if packs[slot.event_id].thin:
                 work.note(f"thin:{slot.event_id}")
+                if slot is lead_slot:
+                    work.note(f"lead_thin:{slot.event_id}")
                 brief_slots.append((slot, "brief"))
             elif slot is not lead_slot:
                 top_slots.append(slot)
@@ -184,9 +193,16 @@ async def _write_day(
             brief_slots.append((slot, slot.placement))
     lead_ready = lead_slot is not None and not packs[lead_slot.event_id].thin
 
+    lead_failures: Counter[str] = Counter()
     jobs: list[Awaitable[Any]] = []
     if lead_ready and lead_slot is not None:
-        jobs.append(limited(writer.write_lead(packs[lead_slot.event_id], llm=llm, notes=notes)))
+        jobs.append(
+            limited(
+                writer.write_lead(
+                    packs[lead_slot.event_id], llm=llm, notes=notes, reasons=lead_failures
+                )
+            )
+        )
     jobs += [limited(writer.write_top(packs[s.event_id], llm=llm, notes=notes)) for s in top_slots]
     results = await writer.gather(jobs)
     lead_result = results[0] if lead_ready else None
@@ -199,12 +215,23 @@ async def _write_day(
         else:
             written.append((slot, top))
 
+    if lead_ready and lead_slot is not None and lead_result is None:
+        work.note(_lead_failed(lead_failures))
+        # The ranked lead stays the lead: try the same event as a top story, whose points can
+        # stand as the lead's paragraphs.
+        lead_pack = packs[lead_slot.event_id]
+        story = await limited(writer.write_top(lead_pack, llm=llm, notes=notes))
+        rescued = _promote(story, lead_pack) if story is not None else None
+        if rescued is not None:
+            lead_result = (rescued, rescued.title)
+            work.note("lead_from_points")
+
     if lead_slot is not None and lead_result is not None:
         lead_item, headline = lead_result
         work.lead = _stamped(lead_item, events[lead_slot.event_id])
         work.headline = headline
     else:
-        if lead_slot is not None:
+        if lead_ready and lead_slot is not None:  # a thin lead is queued as a brief already
             brief_slots.append((lead_slot, "brief"))
         for slot, candidate in [] if quiet else written:
             promoted = _promote(candidate, packs[slot.event_id])
@@ -240,6 +267,10 @@ async def _write_day(
             work.add(
                 "updates", slot, update.model_copy(update={"reason": packs[slot.event_id].prior})
             )
+        elif slot is lead_slot and packs[slot.event_id].thin:
+            # A thin lead is still the day's lead event: first among the top stories.
+            first = slot.model_copy(update={"rank": 0})
+            work.add("top", first, _stamped(brief, event, "brief"))
         else:
             work.add(_section_for(event), slot, _stamped(brief, event, "brief"))
 

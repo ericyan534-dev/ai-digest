@@ -39,7 +39,8 @@ if TYPE_CHECKING:
     from aidigest.db.repo import Repo
 
 STAGES = ("facts", "assign", "consolidate", "rank", "write", "render")
-SKIPPABLE = ("facts", "assign", "consolidate")
+SKIPPABLE = ("facts", "assign", "consolidate", "rank")
+UPSTREAM = ("facts", "assign", "consolidate")
 CUTOFF = time(15, 0, tzinfo=UTC)
 MAX_ERROR_CHARS = 300
 
@@ -218,8 +219,14 @@ async def run_shadow(
         else:
             await run.run(name, work)
 
-    blocked = run.failed(*SKIPPABLE)
-    if run.halted:
+    blocked = run.failed(*UPSTREAM)
+    if "rank" in skip:
+        run.ranked = await memory.get_ranked_day(repo, issue_id)
+        note = "left out of this run; the stored ranked day is used"
+        if run.ranked is None:
+            note += f" (none is stored for {issue_id})"
+        run.stages.append(StageResult(name="rank", ok=True, detail={"skipped": note}))
+    elif run.halted:
         run.skip("rank", run.halted)
     elif blocked:
         run.skip("rank", f"{', '.join(blocked)} failed")

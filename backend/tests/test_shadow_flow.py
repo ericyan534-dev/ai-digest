@@ -251,8 +251,9 @@ def test_the_script_summary_lists_stages_and_spend() -> None:
     assert lines[-1] == "total spend: $0.0200"
     assert run_shadow.exit_code(result) == 1
     assert run_shadow.parse_skip("facts, assign") == frozenset({"facts", "assign"})
+    assert run_shadow.parse_skip("rank") == frozenset({"rank"})
     with pytest.raises(SystemExit):
-        run_shadow.parse_skip("rank")
+        run_shadow.parse_skip("write")
 
 
 @pytest.mark.db
@@ -369,3 +370,37 @@ async def test_a_finished_day_keeps_its_window(repo: Repo, calls: Calls, tmp_pat
     )
     assert calls.args["rank"]["window_end"] == END
     assert stage(result, "rank").detail["window_end_clamped"] is False
+
+
+@pytest.mark.db
+async def test_rank_can_be_skipped_and_the_stored_day_is_written(
+    repo: Repo, calls: Calls, tmp_path: Path
+) -> None:
+    lead = await seed(repo, "Acme", "Orion")
+    await save_day(repo, [(lead, "lead")], issue_id=ISSUE, end=END)
+    result = await shadow.run_shadow(
+        repo,
+        llm=FakeLLM(scripts()),
+        day=DAY,
+        out_root=tmp_path,
+        skip=frozenset({"facts", "assign", "consolidate", "rank"}),
+    )
+    assert calls.order == []
+    assert (
+        stage(result, "rank").ok and "stored ranked day" in stage(result, "rank").detail["skipped"]
+    )
+    assert stage(result, "write").ok and result.document is not None
+    assert result.document.lead is not None and result.document.lead.title == "Acme releases Orion"
+
+
+@pytest.mark.db
+async def test_skipping_rank_with_no_stored_day_fails_the_write_stage_clearly(
+    repo: Repo, calls: Calls, tmp_path: Path
+) -> None:
+    result = await shadow.run_shadow(
+        repo, llm=FakeLLM(scripts()), day=DAY, out_root=tmp_path, skip=frozenset({"rank"})
+    )
+    assert "none is stored" in stage(result, "rank").detail["skipped"]
+    write = stage(result, "write")
+    assert not write.ok and "no ranked day stored for daily-2026-12-05" in write.detail["error"]
+    assert not stage(result, "render").ok

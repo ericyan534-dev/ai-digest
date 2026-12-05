@@ -183,7 +183,9 @@ async def save_day(
     await memory.save_ranked_day(repo, issue_id, "daily", day)
     if written:
         async with repo.connection() as conn:
-            await conn.execute("UPDATE issues SET document = '{}'::jsonb WHERE id = %s", (issue_id,))
+            await conn.execute(
+                "UPDATE issues SET document = '{}'::jsonb WHERE id = %s", (issue_id,)
+            )
 
 
 def validate_against_schema(doc: IssueDocument) -> None:
@@ -332,7 +334,9 @@ async def test_all_lead_candidates_failing_promotes_the_first_top_story(repo: Re
         return {**lead(prompt), "paragraphs": [{"text": "Nothing.", "cites": [99]}] * 2}
 
     doc = await assemble.build_issue(
-        repo, llm=FakeLLM(scripts(lead_candidates=bad_lead)), issue_id=ISSUE
+        repo,
+        llm=FakeLLM(scripts(lead_candidates=bad_lead, story_write=story_except("Acme"))),
+        issue_id=ISSUE,
     )
     assert doc.lead is not None and doc.lead.title == "Zento releases Kite"
     assert doc.headline == "Zento releases Kite" and doc.lead.rank == 1 and doc.lead.kind == "lead"
@@ -529,6 +533,16 @@ def caveat_story(prompt: str) -> dict[str, Any]:
     }
 
 
+def story_except(*caveat_only: str) -> Any:
+    """A story script that gives the named events only one real point, so they cannot be leads."""
+
+    def reply(prompt: str) -> dict[str, Any]:
+        event = _data(prompt)["event"]
+        return caveat_story(prompt) if event.startswith(caveat_only) else story(prompt)
+
+    return reply
+
+
 def no_lead(prompt: str) -> dict[str, Any]:
     return {**lead(prompt), "paragraphs": [{"text": "Nothing.", "cites": [99]}] * 2}
 
@@ -540,10 +554,7 @@ async def test_a_top_with_one_point_besides_the_caveat_is_not_promoted(repo: Rep
     full_top = await seed(repo, "Bolt", "Flux")
     await save_day(repo, [(lead_ev, "lead"), (thin_top, "top"), (full_top, "top")])
 
-    def story_by_event(prompt: str) -> dict[str, Any]:
-        return caveat_story(prompt) if _data(prompt)["event"].startswith("Zento") else story(prompt)
-
-    llm = FakeLLM(scripts(lead_candidates=no_lead, story_write=story_by_event))
+    llm = FakeLLM(scripts(lead_candidates=no_lead, story_write=story_except("Acme", "Zento")))
     doc = await assemble.build_issue(repo, llm=llm, issue_id=ISSUE)
     assert doc.lead is not None and doc.lead.title == "Bolt releases Flux"
     assert len(doc.lead.paragraphs) == 2 and "lead_promoted" in doc.status.degraded
@@ -572,7 +583,13 @@ async def test_earlier_coverage_is_carried_by_lead_and_update_items(repo: Repo) 
     lead_ev = await seed(repo, "Acme", "Orion")
     upd = await seed(repo, "Echo", "Lyra")
     earlier = NOW - timedelta(days=1)
-    await save_day(repo, [(lead_ev, "top"), (upd, "top")], issue_id="daily-2026-12-04", end=earlier, written=True)
+    await save_day(
+        repo,
+        [(lead_ev, "top"), (upd, "top")],
+        issue_id="daily-2026-12-04",
+        end=earlier,
+        written=True,
+    )
     await save_day(repo, [(lead_ev, "lead"), (upd, "update")])
     doc = await assemble.build_issue(repo, llm=FakeLLM(scripts()), issue_id=ISSUE)
     assert doc.lead is not None
@@ -585,10 +602,14 @@ async def test_earlier_coverage_is_carried_by_lead_and_update_items(repo: Repo) 
 async def test_promoted_lead_carries_earlier_coverage(repo: Repo) -> None:
     lead_ev = await seed(repo, "Acme", "Orion")
     top = await seed(repo, "Zento", "Kite")
-    await save_day(repo, [(top, "top")], issue_id="daily-2026-12-04", end=NOW - timedelta(days=1), written=True)
+    await save_day(
+        repo, [(top, "top")], issue_id="daily-2026-12-04", end=NOW - timedelta(days=1), written=True
+    )
     await save_day(repo, [(lead_ev, "lead"), (top, "top")])
     doc = await assemble.build_issue(
-        repo, llm=FakeLLM(scripts(lead_candidates=no_lead)), issue_id=ISSUE
+        repo,
+        llm=FakeLLM(scripts(lead_candidates=no_lead, story_write=story_except("Acme"))),
+        issue_id=ISSUE,
     )
     assert doc.lead is not None and doc.lead.title == "Zento releases Kite"
     assert doc.lead.reason == 'Earlier: "Zento releases Kite", 4 December issue.'
@@ -612,3 +633,64 @@ async def test_paper_reasons_skip_the_model_support_check(repo: Repo) -> None:
     doc = await assemble.build_issue(repo, llm=llm, issue_id=ISSUE)
     assert llm.calls["claim_verify"] == 0
     assert document.all_items(doc)[0].reason == "Cuts compute by skipping the softmax step."
+
+
+@pytest.mark.db
+async def test_the_ranked_lead_stays_the_lead_when_its_story_is_written_from_points(
+    repo: Repo,
+) -> None:
+    lead_ev = await seed(repo, "Acme", "Orion")
+    top = await seed(repo, "Zento", "Kite")
+    await save_day(repo, [(lead_ev, "lead"), (top, "top")])
+    doc = await assemble.build_issue(
+        repo, llm=FakeLLM(scripts(lead_candidates=no_lead)), issue_id=ISSUE
+    )
+    assert doc.lead is not None and doc.lead.title == "Acme releases Orion"
+    assert doc.headline == "Acme releases Orion" and doc.lead.rank == 1 and doc.lead.kind == "lead"
+    assert len(doc.lead.paragraphs) == 2 and doc.lead.points == []
+    assert "lead_from_points" in doc.status.degraded
+    assert "lead_promoted" not in doc.status.degraded
+    assert [i.title for i in document.all_items(doc)] == [
+        "Acme releases Orion",
+        "Zento releases Kite",
+    ]
+
+
+@pytest.mark.db
+async def test_lead_failures_are_counted_by_reason(repo: Repo) -> None:
+    lead_ev = await seed(repo, "Acme", "Orion")
+    top = await seed(repo, "Zento", "Kite")
+    await save_day(repo, [(lead_ev, "lead"), (top, "top")])
+
+    def short(prompt: str) -> dict[str, Any]:
+        return {**lead(prompt), "paragraphs": [{"text": "Too short.", "cites": [1]}] * 2}
+
+    replies = iter([short, no_lead, short])
+
+    def mixed(prompt: str) -> dict[str, Any]:
+        return (
+            next(replies)(prompt)
+            if "REJECTED" not in prompt.split("DATA\n", 1)[-1]
+            else no_lead(prompt)
+        )
+
+    doc = await assemble.build_issue(
+        repo, llm=FakeLLM(scripts(lead_candidates=mixed)), issue_id=ISSUE
+    )
+    failed = [d for d in doc.status.degraded if d.startswith("lead_failed")]
+    assert failed == ["lead_failed:length=3"]
+
+
+@pytest.mark.db
+async def test_a_thin_lead_is_first_among_the_top_stories(repo: Repo) -> None:
+    thin_lead = await seed(repo, "Acme", "Orion", sentences=2)
+    top1 = await seed(repo, "Zento", "Kite")
+    top2 = await seed(repo, "Bolt", "Flux")
+    await save_day(repo, [(thin_lead, "lead"), (top1, "top"), (top2, "top")])
+    doc = await assemble.build_issue(repo, llm=FakeLLM(scripts()), issue_id=ISSUE)
+    assert f"lead_thin:{thin_lead.id}" in doc.status.degraded
+    assert doc.lead is not None and doc.lead.title == "Zento releases Kite"
+    top_section = next(s for s in doc.sections if s.key == "top")
+    assert [i.title for i in top_section.items] == ["Acme releases Orion", "Bolt releases Flux"]
+    assert top_section.items[0].kind == "brief"
+    document.validate_ranks(doc)

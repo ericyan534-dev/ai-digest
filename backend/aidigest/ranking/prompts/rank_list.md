@@ -11,6 +11,7 @@ The list is in no particular order; do not read anything into a card's position.
 - Follow the headline policy below. It is the owner's standing instruction and outranks your own sense of what is interesting.
 - Prefer what changes the reader's work: what they can now use, measure or must account for. A new number or capability from a primary source beats coverage of it.
 - Engagement is evidence of attention, not of importance. A heavily upvoted opinion is still an opinion.
+- The reverse also holds. An item that one source carried and few people read is rarely the day's news, whatever its type: a release from an unknown author with a handful of upvotes ranks below news that several sources carry or that many people are discussing.
 - An event that continues an earlier one ranks on what is new in it, not on the original story.
 - Judge each event once, even if two cards look alike.
 

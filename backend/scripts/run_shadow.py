@@ -1,7 +1,7 @@
 """Run the new pipeline for one day and write its outputs as files.
 
     python -m scripts.run_shadow --date 2026-12-05
-    python -m scripts.run_shadow --date 2026-12-05 --skip facts,assign,consolidate
+    python -m scripts.run_shadow --date 2026-12-05 --skip facts,assign,consolidate,rank
     python -m scripts.run_shadow --date 2026-12-05 --out out/shadow --send-telegram
 
 Runs facts, assign, consolidate, rank, write and render against the configured database,
@@ -97,7 +97,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run the new pipeline for a day in shadow.")
     parser.add_argument("--date", required=True, type=date.fromisoformat, help="YYYY-MM-DD")
     parser.add_argument(
-        "--skip", default="", help="comma-separated stages: facts, assign, consolidate"
+        "--skip", default="", help="comma-separated stages: facts, assign, consolidate, rank"
     )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="output folder")
     parser.add_argument("--send-telegram", action="store_true")

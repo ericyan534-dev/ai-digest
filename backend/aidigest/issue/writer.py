@@ -12,6 +12,7 @@ import asyncio
 import copy
 import json
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
@@ -449,7 +450,7 @@ def _parse_cited(entry: Any, cap: int) -> dict[str, Any] | None:
     return {"text": text, "cites": _cite_numbers(entry.get("cites"))} if text else None
 
 
-def _parse_lead(raw: Any) -> dict[str, Any] | None:
+def _parse_lead(raw: Any, *, check_length: bool = True) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     title = _text(raw.get("title"), TITLE_CHARS)
@@ -457,7 +458,8 @@ def _parse_lead(raw: Any) -> dict[str, Any] | None:
     entries = _list(raw.get("paragraphs"))
     paragraphs = [p for e in entries if (p := _parse_cited(e, PARAGRAPH_CHARS))][:MAX_PARAGRAPHS]
     words = sum(len(p["text"].split()) for p in paragraphs)
-    if not title or not headline or not LEAD_WORDS_MIN <= words <= LEAD_WORDS_MAX:
+    in_bounds = not check_length or LEAD_WORDS_MIN <= words <= LEAD_WORDS_MAX
+    if not title or not headline or not in_bounds:
         return None
     return {
         "headline": headline,
@@ -506,23 +508,50 @@ def _lead_units(draft: dict[str, Any]) -> list[Unit]:
 
 
 async def _lead_candidate(
-    pack: Pack, llm: LLMClient, notes: list[str] | None
+    pack: Pack,
+    llm: LLMClient,
+    notes: list[str] | None,
+    reasons: Counter[str] | None = None,
 ) -> dict[str, Any] | None:
+    """One verified lead draft, or None; `reasons` counts why a draft was lost.
+
+    Reasons: `length` (outside the word bound as written), `verification` (the title, or all
+    but one paragraph, failed the checks) and `unusable` (no reply, or a reply that could not
+    be read).
+    """
+    why: list[str] = []
+
+    def parse(raw: Any) -> dict[str, Any] | None:
+        draft = _parse_lead(raw, check_length=False)
+        if draft is None:
+            return None
+        words = sum(len(p["text"].split()) for p in draft["paragraphs"])
+        if not LEAD_WORDS_MIN <= words <= LEAD_WORDS_MAX:
+            why.append("length")
+            return None
+        return draft
+
+    def lost(reason: str) -> None:
+        if reasons is not None:
+            reasons[reason] += 1
+
     result = await _verified_draft(
         llm,
         pack,
         stage=STAGE_LEAD,
         prompt=_prompt(LEAD_WRITE, _pack_data(pack)),
         schema=_LEAD_SCHEMA,
-        parse=_parse_lead,
+        parse=parse,
         units_of=_lead_units,
         apply_fix=_fix_lead,
         notes=notes,
     )
     if result is None:
+        lost(why[0] if why else "unusable")
         return None
     draft, problems = result
     if "title" in problems:
+        lost("verification")
         return None
     if "headline" in problems:
         draft = {**draft, "headline": draft["title"]}
@@ -530,6 +559,7 @@ async def _lead_candidate(
         p for i, p in enumerate(draft["paragraphs"], start=1) if f"para{i}" not in problems
     ]
     if len(paragraphs) < MIN_PARAGRAPHS:
+        lost("verification")
         return None
     caveat = None if "caveat" in problems else draft["caveat"]
     return {**draft, "paragraphs": paragraphs, "caveat": caveat}
@@ -559,14 +589,22 @@ async def _judge(
 
 
 async def write_lead(
-    pack: Pack, *, llm: LLMClient, candidates: int = 3, notes: list[str] | None = None
+    pack: Pack,
+    *,
+    llm: LLMClient,
+    candidates: int = 3,
+    notes: list[str] | None = None,
+    reasons: Counter[str] | None = None,
 ) -> tuple[IssueItem, str] | None:
     """The lead item and the issue headline, or None when no candidate survives verification.
+
+    `reasons` collects, per lost candidate, why it was lost (`length`, `verification`,
+    `unusable`).
 
     Candidates are written concurrently and verified one by one; two or more survivors go to
     the judge.
     """
-    drafts = await gather(_lead_candidate(pack, llm, notes) for _ in range(candidates))
+    drafts = await gather(_lead_candidate(pack, llm, notes, reasons) for _ in range(candidates))
     survivors = [d for d in drafts if d is not None]
     if not survivors:
         return None

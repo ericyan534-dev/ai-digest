@@ -515,3 +515,25 @@ async def test_a_label_is_checked_against_the_cited_sentences_not_the_event_titl
     # `Zento` is in the event title only, not in any cited sentence.
     assert writer._clean_label("Zento", [1], plain) == writer.FALLBACK_LABEL
     assert writer._clean_label("Acme", [1], plain) == "Acme"
+
+
+async def test_lead_failures_are_counted_by_reason() -> None:
+    from collections import Counter
+
+    short = lead_reply()
+    short["paragraphs"] = [{"text": rep(TEXTS[0], 1), "cites": [1]}] * 2  # outside the bound
+    llm = FakeLLM({"lead_candidates": short, "claim_verify": NO_UNSUPPORTED})
+    reasons: Counter[str] = Counter()
+    assert await writer.write_lead(make_pack(), llm=llm, candidates=2, reasons=reasons) is None
+    assert reasons == Counter({"length": 2})
+
+    bad = scripted_lead([bad_lead()] * 3)
+    reasons = Counter()
+    llm = FakeLLM({"lead_candidates": bad, "claim_verify": NO_UNSUPPORTED})
+    assert await writer.write_lead(make_pack(), llm=llm, reasons=reasons) is None
+    assert reasons == Counter({"verification": 3})
+
+    reasons = Counter()
+    llm = FakeLLM({"lead_candidates": "not json", "claim_verify": NO_UNSUPPORTED})
+    assert await writer.write_lead(make_pack(), llm=llm, candidates=2, reasons=reasons) is None
+    assert reasons == Counter({"unusable": 2})
