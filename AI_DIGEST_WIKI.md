@@ -5,7 +5,7 @@
 > compresses it into **daily takeaways**, writes a **weekly NYT-style "Week at a Glance,"** and
 > **gets smarter from your feedback**.
 
-Author: drafted with Claude · Target builder: you · Status: **v0 design doc** · Last updated: 2026-06-21
+Status: **v0 design doc** · Last updated: 2026-06-21
 
 ---
 

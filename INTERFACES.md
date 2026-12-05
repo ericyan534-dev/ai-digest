@@ -1,6 +1,6 @@
 # INTERFACES.md — the integration contract
 
-This is the binding contract for all 7 parallel implementers. **Match these
+This is the binding contract for every module. **Match these
 module paths and signatures EXACTLY** — names, argument names, types, returns.
 Integration drift = build failure.
 

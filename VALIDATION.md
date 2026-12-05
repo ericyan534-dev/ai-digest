@@ -192,11 +192,11 @@ digests surfaced several quality bugs, now fixed. **317 tests pass**, ruff + myp
 
 ---
 
-## Content overhaul to the smol.ai bar + subagent validation (2026-06-26)
+## Content overhaul to the smol.ai bar + editorial validation (2026-06-26)
 
 User feedback: digest was "nowhere near smol.ai" — only Community/HN (no academia/industry,
 despite being explicitly requested), and low-signal junk ("weird unknown github repos").
-Goals written to `CONTENT_GOALS.md`; validated by 3 parallel subagent editors across 2 rounds.
+Goals written to `CONTENT_GOALS.md`; validated by three editorial reviews across 2 rounds.
 
 **Diagnosis:** ingestion DOES yield academia (~232/96h) + industry, but (a) the preview capped by
 global RECENCY (all HN), and (b) the gate only asked "is it AI?" with no notability bar.

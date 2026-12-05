@@ -1,6 +1,6 @@
 # ai-digest — Content Quality Goals (the bar = smol.ai / AINews)
 
-The digest is judged against these goals. Subagent validators score each digest
+The digest is judged against these goals. Validators score each digest
 on them; a digest is **acceptable only if it passes 1–4 with no FAIL**.
 
 ## G1. Source balance (REQUIRED — user explicitly requested)
