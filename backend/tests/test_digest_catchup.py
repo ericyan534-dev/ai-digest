@@ -24,6 +24,7 @@ import yaml
 
 import aidigest.flows.pipeline as pipeline
 from aidigest.db.repo import Repo
+from aidigest.ingest._health import SourceRun
 from aidigest.models import DailyDigest, DigestKind, Item, WeeklyDigest
 from tests.test_pipeline import FakeRepo, _items  # reuse the established fake/harness
 
@@ -46,11 +47,24 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> FakeRepo:
     async def _get_repo() -> FakeRepo:
         return repo
 
-    async def _ingest_all(since: datetime, *, adapters: object = None) -> list[Item]:
-        return _items()
+    async def _ingest_with_report(
+        since: datetime, *, adapters: object = None
+    ) -> tuple[list[Item], list[SourceRun]]:
+        return _items(), []
+
+    async def _no_known_ids(repo: object, ids: list[str]) -> set[str]:
+        return set()
+
+    async def _skip_recording(repo: object, run_id: str, runs: list[SourceRun]) -> None:
+        return None
 
     monkeypatch.setattr(pipeline, "get_repo", _get_repo)
-    monkeypatch.setattr("aidigest.ingest.registry.ingest_all", _ingest_all)
+    # run_ingest also records source runs through repo.connection(), which the
+    # in-memory FakeRepo does not have; that path is covered against real Postgres
+    # in tests/test_ingest_health_reporting.py.
+    monkeypatch.setattr("aidigest.ingest.registry.ingest_with_report", _ingest_with_report)
+    monkeypatch.setattr("aidigest.obs.health_store.existing_item_ids", _no_known_ids)
+    monkeypatch.setattr("aidigest.obs.health_store.record_source_runs", _skip_recording)
     return repo
 
 

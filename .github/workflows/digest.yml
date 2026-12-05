@@ -100,6 +100,10 @@ jobs:
         if: github.event.schedule == '0 */3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.job == 'ingest')
         run: python -m scripts.ingest
 
+      - name: Source health
+        if: always() && (github.event.schedule == '0 */3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.job == 'ingest'))
+        run: python -m scripts.source_health --alert
+
       # Daily digest — the primary 14:00 slot and the two catch-up slots (+3h/+6h;
       # 2026-08-06 incident: runs 31118610124 / 31120872463 failed with "job was
       # not acquired by Runner", so the digest never ran) share ONE gated step.

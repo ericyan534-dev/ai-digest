@@ -16,6 +16,7 @@ network when AIDIGEST_LLM_MOCK=1.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -45,7 +46,7 @@ from aidigest.personalize.feedback import (
     recompute_interest_vector,
 )
 from aidigest.personalize.profile import load_profile
-from aidigest.process._signals import is_aggregator_item
+from aidigest.process._signals import engagement_score, is_aggregator_item
 from aidigest.process.cluster import cluster_into_stories
 from aidigest.process.curate import curate_stories
 from aidigest.process.embed import embed_items
@@ -135,7 +136,10 @@ def _in_daily_window(item: Item, now: datetime) -> bool:
 
 
 def balanced_pool(items: list[Item], *, per_source: int = DAILY_ITEM_PER_SOURCE_CAP) -> list[Item]:
-    """Cap EACH source to its most-recent `per_source` items.
+    """Cap EACH source to its top `per_source` items by (engagement, recency).
+
+    A 1000-point post from yesterday outranks a dozen 21-point ones from this hour;
+    sources with no engagement signal fall back to pure recency.
 
     Bounds the O(n^3) clustering pool and stops a high-volume source (arXiv, HN) from
     crowding academia/industry out. Shared by run_process and scripts.preview_daily so
@@ -153,7 +157,7 @@ def balanced_pool(items: list[Item], *, per_source: int = DAILY_ITEM_PER_SOURCE_
     items = [it for it in items if not is_aggregator_item(it)]
 
     by_src: dict[str, list[Item]] = defaultdict(list)
-    for it in sorted(items, key=lambda x: x.published_at, reverse=True):
+    for it in sorted(items, key=lambda x: (engagement_score(x), x.published_at), reverse=True):
         if len(by_src[it.source]) < per_source:
             by_src[it.source].append(it)
     return [it for lst in by_src.values() for it in lst]
@@ -191,20 +195,42 @@ def _weekly_id(week_of: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+class CriticalSourceError(RuntimeError):
+    """A critical source (hn, arxiv) failed its ingest run outright."""
+
+
 async def run_ingest(*, since: datetime | None = None) -> int:
-    """Ingest from all adapters -> upsert items. Returns #items written."""
-    # Local import avoids importing every adapter (and feedparser) for digest-only runs.
-    from aidigest.ingest.registry import ingest_all
+    """Ingest from all adapters -> upsert items -> record per-source runs.
+
+    Returns #items written. Raises `CriticalSourceError` (after everything is
+    stored) when a critical source's run ended in status `error`.
+    """
+    # Local imports avoid importing every adapter (and feedparser) for digest-only runs.
+    from aidigest.ingest.registry import ingest_with_report
+    from aidigest.obs.health import CRITICAL_SOURCES
+    from aidigest.obs.health_store import existing_item_ids, record_source_runs
 
     # Fetch the WIDER academia window so research papers land in the DB even on a
     # cold start / weekend; news older than DAILY_LOOKBACK is filtered out at process
     # time by `_in_daily_window`.
     since = since or (datetime.now(UTC) - ACADEMIA_LOOKBACK)
     repo = await get_repo()
+    run_id = uuid.uuid4().hex
     async with step("ingest") as s:
-        items = await ingest_all(since)
+        items, runs = await ingest_with_report(since)
+        known = await existing_item_ids(repo, [it.id for it in items])
+        new_by_source: dict[str, int] = {}
+        for it in items:
+            if it.id not in known:
+                new_by_source[it.source] = new_by_source.get(it.source, 0) + 1
+        for r in runs:
+            r.items_new = new_by_source.get(r.source, 0)
         written = await repo.upsert_items(items)
+        await record_source_runs(repo, run_id, runs)
         s.set(fetched=len(items), written=written, since=since.isoformat())
+    broken = sorted(r.source for r in runs if r.status == "error" and r.source in CRITICAL_SOURCES)
+    if broken:
+        raise CriticalSourceError(f"critical source(s) failed: {', '.join(broken)}")
     return written
 
 

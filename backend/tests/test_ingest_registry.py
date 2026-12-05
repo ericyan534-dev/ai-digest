@@ -18,7 +18,7 @@ def since() -> datetime:
 
 def test_all_adapters_conform_to_protocol() -> None:
     adapters = registry.all_adapters()
-    assert len(adapters) >= 14  # 7 core + 7 RSS feeds (verified-live URLs only)
+    assert len(adapters) >= 13  # 6 core + 7 RSS feeds (verified-live URLs only)
     names = {a.name for a in adapters}
     # core adapters present
     for expected in {
@@ -26,7 +26,6 @@ def test_all_adapters_conform_to_protocol() -> None:
         "reddit",
         "arxiv",
         "openreview",
-        "semantic_scholar",
         "hf_papers",
         "smol.ai",
     }:
@@ -36,6 +35,11 @@ def test_all_adapters_conform_to_protocol() -> None:
     for a in adapters:
         assert isinstance(a, Adapter)
         assert isinstance(a.family, Family)
+
+
+def test_semantic_scholar_is_enrichment_not_a_source() -> None:
+    # It never discovers items, so registering it recorded a permanent "empty" run.
+    assert registry.get_adapter("semantic_scholar") is None
 
 
 def test_get_adapter_lookup() -> None:

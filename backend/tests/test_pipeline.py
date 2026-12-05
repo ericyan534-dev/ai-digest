@@ -2,7 +2,7 @@
 
 Covers gate item (c): `run_ingest`→`run_process`→`run_daily`/`run_weekly`
 produce Pydantic-valid digests with no outbound HTTP, and ids are idempotent.
-The real psycopg Repo is replaced by an in-memory fake; `ingest_all` is patched
+The real psycopg Repo is replaced by an in-memory fake; `ingest_with_report` is patched
 to return a fixed item set (no adapters fire, no network).
 """
 
@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 import aidigest.flows.pipeline as pipeline
+from aidigest.ingest._health import SourceRun
 from aidigest.models import (
     DailyDigest,
     DigestKind,
@@ -198,11 +199,24 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> FakeRepo:
     async def _get_repo() -> FakeRepo:
         return repo
 
-    async def _ingest_all(since: datetime, *, adapters: object = None) -> list[Item]:
-        return _items()
+    async def _ingest_with_report(
+        since: datetime, *, adapters: object = None
+    ) -> tuple[list[Item], list[SourceRun]]:
+        return _items(), []
+
+    async def _no_known_ids(repo: object, ids: list[str]) -> set[str]:
+        return set()
+
+    async def _skip_recording(repo: object, run_id: str, runs: list[SourceRun]) -> None:
+        return None
 
     monkeypatch.setattr(pipeline, "get_repo", _get_repo)
-    monkeypatch.setattr("aidigest.ingest.registry.ingest_all", _ingest_all)
+    # run_ingest also records source runs through repo.connection(), which the
+    # in-memory FakeRepo does not have; that path is covered against real Postgres
+    # in tests/test_ingest_health_reporting.py.
+    monkeypatch.setattr("aidigest.ingest.registry.ingest_with_report", _ingest_with_report)
+    monkeypatch.setattr("aidigest.obs.health_store.existing_item_ids", _no_known_ids)
+    monkeypatch.setattr("aidigest.obs.health_store.record_source_runs", _skip_recording)
     return repo
 
 
@@ -226,6 +240,35 @@ def test_balanced_pool_caps_per_source() -> None:
     # the kept arxiv items are the most RECENT (smallest minute offset)
     kept_titles = {it.title for it in pooled if it.source == "arxiv"}
     assert "p0" in kept_titles and "p49" not in kept_titles
+
+
+def _hn_item(*, points: int, hours_ago: float, n: int = 0) -> Item:
+    return Item.create(
+        source="hn",
+        family=Family.COMMUNITY,
+        title=f"hn post {points}/{hours_ago}/{n}",
+        url=f"https://news.ycombinator.com/item?id={points}{hours_ago}{n}",
+        published_at=datetime.now(UTC) - timedelta(hours=hours_ago),
+        metrics={"upvotes": points},
+    )
+
+
+def test_balanced_pool_keeps_the_high_scoring_older_post() -> None:
+    old_hit = _hn_item(points=1000, hours_ago=30)
+    fresh = [_hn_item(points=21, hours_ago=h, n=h) for h in range(1, 26)]
+    kept = pipeline.balanced_pool([old_hit, *fresh], per_source=20)
+    assert old_hit in kept and len(kept) == 20
+
+
+def test_balanced_pool_falls_back_to_recency_without_engagement() -> None:
+    base = datetime.now(UTC)
+    items = [
+        Item.create(source="rss:x", family=Family.INDUSTRY, title=f"p{i}",
+                    url=f"https://x.example/{i}", published_at=base - timedelta(minutes=i))
+        for i in range(30)
+    ]
+    kept = {it.title for it in pipeline.balanced_pool(items, per_source=20)}
+    assert "p0" in kept and "p19" in kept and "p20" not in kept
 
 
 @pytest.mark.asyncio

@@ -42,56 +42,137 @@ retrying = pytest.mark.httpx_mock(
 # --------------------------------------------------------------------------- #
 
 
-async def test_hn_parses_ai_story_and_show_hn(httpx_mock: HTTPXMock) -> None:
-    front = {
-        "hits": [
-            {
-                "objectID": "1",
-                "title": "New LLM beats GPT-4 on reasoning",
-                "url": "https://example.org/llm",
-                "author": "alice",
-                "points": 240,
-                "num_comments": 88,
-                "created_at_i": 1_700_000_000,
-                "created_at": "2023-11-14T22:13:20Z",
-                "_tags": ["story"],
-            },
-            {
-                "objectID": "2",
-                "title": "A new espresso machine",  # not AI-relevant -> dropped
-                "url": "https://example.org/coffee",
-                "points": 500,
-                "num_comments": 10,
-                "created_at_i": 1_700_000_000,
-                "_tags": ["story"],
-            },
-        ]
+def _hn_hit(n: int, *, title: str = "New LLM beats GPT-4", points: int = 240, show: bool = False) -> dict:
+    return {
+        "objectID": str(n),
+        "title": title,
+        "url": f"https://example.org/{n}",
+        "author": "alice",
+        "points": points,
+        "num_comments": 88,
+        "created_at_i": 1_700_000_000,
+        "_tags": ["story", "show_hn"] if show else ["story"],
     }
-    show = {
-        "hits": [
-            {
-                "objectID": "3",
-                "title": "Show HN: my tiny inference server",
-                "url": "https://example.org/show",
-                "points": 12,
-                "num_comments": 3,
-                "created_at_i": 1_700_000_500,
-                "_tags": ["show_hn", "story"],
-            }
-        ]
-    }
-    httpx_mock.add_response(json=front)
-    httpx_mock.add_response(json=show)
 
+
+def _hn_router(httpx_mock: HTTPXMock, pages: dict[tuple[str, int], list[dict]]) -> list[tuple[str, int]]:
+    """Answer Algolia queries by (points filter, page); return the requests seen."""
+    seen: list[tuple[str, int]] = []
+
+    def _respond(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        tag = "show" if params["tags"] == "show_hn" else "story"
+        floor = next(f for f in params["numericFilters"].split(",") if f.startswith("points>="))
+        key = (f"{tag}:{floor}", int(params.get("page", "0")))
+        seen.append(key)
+        return httpx.Response(200, json={"hits": pages.get(key, [])})
+
+    httpx_mock.add_callback(_respond)
+    return seen
+
+
+hn_routed = pytest.mark.httpx_mock(
+    assert_all_requests_were_expected=False,
+    assert_all_responses_were_requested=False,
+    can_send_already_matched_responses=True,
+)
+
+
+@hn_routed
+async def test_hn_parses_ai_stories_and_gates_show_hn_on_relevance(httpx_mock: HTTPXMock) -> None:
+    _hn_router(
+        httpx_mock,
+        {
+            ("story:points>=100", 0): [
+                _hn_hit(1),
+                _hn_hit(2, title="A new espresso machine", points=500),
+            ],
+            ("show:points>=20", 0): [
+                _hn_hit(3, title="Show HN: my tiny inference server", points=25, show=True),
+                _hn_hit(4, title="Show HN: a recipe box", points=40, show=True),
+            ],
+        },
+    )
     items = await HN.fetch(SINCE)
     titles = {i.title for i in items}
-    assert "New LLM beats GPT-4 on reasoning" in titles
-    assert "Show HN: my tiny inference server" in titles  # show_hn bypasses AI gate
-    assert "A new espresso machine" not in titles
-    llm = next(i for i in items if i.source == "hn" and "LLM" in i.title)
+    assert titles == {"New LLM beats GPT-4", "Show HN: my tiny inference server"}
+    llm = next(i for i in items if "LLM" in i.title)
     assert llm.metrics == {"upvotes": 240, "comments": 88}
     assert llm.family == Family.COMMUNITY
     assert llm.author == "alice"
+
+
+@hn_routed
+async def test_hn_paginates_until_a_short_page(httpx_mock: HTTPXMock) -> None:
+    full = [_hn_hit(1000 + i, title=f"LLM thing {i}") for i in range(100)]
+    short = [_hn_hit(2000 + i, title=f"LLM other {i}") for i in range(3)]
+    seen = _hn_router(
+        httpx_mock, {("story:points>=100", 0): full, ("story:points>=100", 1): short}
+    )
+    items = await HN.fetch(SINCE)
+    assert len(items) == 103
+    assert [p for k, p in seen if k == "story:points>=100"] == [0, 1]
+    assert [p for k, p in seen if k == "story:points>=20"] == [0]
+    assert [p for k, p in seen if k == "show:points>=20"] == [0]
+
+
+@hn_routed
+async def test_hn_keeps_fetched_pages_when_a_later_page_fails(httpx_mock: HTTPXMock) -> None:
+    from aidigest.ingest.registry import ingest_with_report
+
+    full = [_hn_hit(1000 + i, title=f"LLM thing {i}") for i in range(100)]
+
+    def _respond(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if "points>=100" in params["numericFilters"]:
+            if params["page"] == "0":
+                return httpx.Response(200, json={"hits": full})
+            return httpx.Response(500)
+        return httpx.Response(200, json={"hits": []})
+
+    httpx_mock.add_callback(_respond)
+    items, runs = await ingest_with_report(SINCE, adapters=[HN])
+    assert len(items) == 100
+    assert (runs[0].status, runs[0].http_status) == ("partial", 500)
+
+
+@hn_routed
+async def test_hn_page_caps(httpx_mock: HTTPXMock) -> None:
+    def full(tag: str) -> list[dict]:
+        return [_hn_hit(abs(hash((tag, i))) % 10**8, title=f"LLM {tag} {i}") for i in range(100)]
+
+    pages = {
+        (f"{k}", p): full(f"{k}{p}")
+        for k in ("story:points>=100", "story:points>=20", "show:points>=20")
+        for p in range(10)
+    }
+    seen = _hn_router(httpx_mock, pages)
+    await HN.fetch(SINCE)
+    assert max(p for k, p in seen if k == "story:points>=100") == 4  # 5 pages
+    assert max(p for k, p in seen if k == "story:points>=20") == 2  # 3 pages
+    assert max(p for k, p in seen if k == "show:points>=20") == 1  # 2 pages
+
+
+@hn_routed
+async def test_show_hn_below_twenty_points_is_asked_for_with_a_floor(httpx_mock: HTTPXMock) -> None:
+    _hn_router(httpx_mock, {})
+    await HN.fetch(SINCE)
+    reqs = [r for r in httpx_mock.get_requests() if r.url.params["tags"] == "show_hn"]
+    assert reqs and all("points>=20" in r.url.params["numericFilters"] for r in reqs)
+    assert all(f"created_at_i>{int(SINCE.timestamp())}" in r.url.params["numericFilters"] for r in reqs)
+
+
+@hn_routed
+async def test_recent_story_query_covers_only_the_last_day(httpx_mock: HTTPXMock) -> None:
+    _hn_router(httpx_mock, {})
+    await HN.fetch(SINCE)
+    recent = [
+        r for r in httpx_mock.get_requests()
+        if r.url.params["tags"] == "story" and "points>=20" in r.url.params["numericFilters"]
+    ]
+    assert recent
+    floor = int(next(f for f in recent[0].url.params["numericFilters"].split(",") if f.startswith("created_at_i>")).split(">")[1])
+    assert abs(floor - (datetime.now(UTC).timestamp() - 86400)) < 60
 
 
 @retrying

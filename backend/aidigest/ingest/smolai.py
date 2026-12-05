@@ -17,9 +17,10 @@ from typing import Any
 from aidigest.ingest._feed import (
     entry_author,
     entry_text,
-    fetch_feed,
+    fetch_first_feed,
     iter_recent_entries,
 )
+from aidigest.ingest._health import note_error
 from aidigest.ingest._util import log
 from aidigest.models import Family, Item
 
@@ -56,15 +57,7 @@ class SmolAIAdapter:
     family = Family.META
 
     async def fetch(self, since: datetime) -> list[Item]:
-        parsed: Any = None
-        for url in FEED_URLS:
-            try:
-                candidate = await fetch_feed(url)
-                if getattr(candidate, "entries", None):
-                    parsed = candidate
-                    break
-            except Exception as exc:
-                log.warning("smol.ai feed %s failed: %s", url, exc)
+        parsed = await fetch_first_feed(FEED_URLS, label="smol.ai")
         if parsed is None:
             return []
 
@@ -76,6 +69,7 @@ class SmolAIAdapter:
                     items.append(item)
             except Exception as exc:
                 log.warning("smol.ai skipped a bad entry: %s", exc)
+                note_error(exc)
         return items
 
 

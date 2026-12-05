@@ -25,6 +25,7 @@ from aidigest.ingest._feed import (
     fetch_feed,
     iter_recent_entries,
 )
+from aidigest.ingest._health import note_error
 from aidigest.ingest._util import after, html_to_text, log, parse_dt
 from aidigest.ingest.base import make_async_client, with_retry
 from aidigest.models import Family, Item
@@ -57,6 +58,7 @@ async def _get_oauth_token(cfg: Settings) -> str | None:
         return await with_retry(_do)
     except Exception as exc:  # noqa: BLE001 — fall back to public JSON
         log.warning("reddit OAuth token failed: %s", exc)
+        note_error(exc)
         return None
 
 
@@ -141,6 +143,7 @@ class RedditAdapter:
                             )
                         except Exception as exc:
                             log.warning("reddit r/%s/%s failed: %s", sub, listing, exc)
+                            note_error(exc)
                             continue
                         for post in posts:
                             item = self._accept(post, since, seen)
@@ -148,6 +151,7 @@ class RedditAdapter:
                                 items.append(item)
         except Exception as exc:  # noqa: BLE001
             log.warning("reddit oauth fetch failed: %s", exc)
+            note_error(exc)
         return items
 
     async def _fetch_via_rss(self, cfg: Settings, since: datetime) -> list[Item]:
@@ -160,6 +164,7 @@ class RedditAdapter:
                 parsed = await fetch_feed(url)
             except Exception as exc:  # noqa: BLE001 — rate-limit/transient; fail-soft
                 log.warning("reddit RSS r/%s failed: %s", sub, exc)
+                note_error(exc)
                 continue
             for entry, published in iter_recent_entries(parsed, since):
                 try:
@@ -182,6 +187,7 @@ class RedditAdapter:
                     )
                 except Exception as exc:  # noqa: BLE001
                     log.warning("reddit RSS skipped a bad entry: %s", exc)
+                    note_error(exc)
         return items
 
     @staticmethod
@@ -200,6 +206,7 @@ class RedditAdapter:
             return item
         except Exception as exc:
             log.warning("reddit skipped a bad post: %s", exc)
+            note_error(exc)
             return None
 
 

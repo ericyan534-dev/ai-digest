@@ -14,18 +14,41 @@ from typing import Any
 
 import feedparser
 
+from aidigest.ingest._health import note_error
 from aidigest.ingest._util import after, html_to_text, log, parse_dt
 from aidigest.ingest.base import fetch_text, make_async_client
 
 
 async def fetch_feed(url: str) -> Any:
-    """GET + parse a feed with retry. Returns a feedparser result (never raises)."""
+    """GET + parse a feed with retry. Returns a feedparser result; network errors propagate."""
     async with make_async_client(headers={"Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"}) as client:
         text = await fetch_text(url, client=client)
     parsed = feedparser.parse(text)
     if parsed.bozo and not parsed.entries:
         log.warning("feed %s parsed with error and no entries: %s", url, parsed.bozo_exception)
+        note_error(f"feed {url} parsed with error and no entries: {parsed.bozo_exception}")
     return parsed
+
+
+async def fetch_first_feed(urls: tuple[str, ...], *, label: str) -> Any | None:
+    """Try feeds in order; return the first with entries, else None.
+
+    Reports an error to the source-health run only when EVERY url raised: a failure
+    followed by a working fallback is not a problem worth alerting on.
+    """
+    failures: list[Exception] = []
+    for url in urls:
+        try:
+            candidate = await fetch_feed(url)
+        except Exception as exc:  # noqa: BLE001 — try the next feed
+            log.warning("%s feed %s failed: %s", label, url, exc)
+            failures.append(exc)
+            continue
+        if getattr(candidate, "entries", None):
+            return candidate
+    if failures and len(failures) == len(urls):
+        note_error(failures[0])
+    return None
 
 
 def entry_dt(entry: Any) -> datetime | None:
@@ -99,5 +122,6 @@ __all__ = [
     "entry_dt",
     "entry_text",
     "fetch_feed",
+    "fetch_first_feed",
     "iter_recent_entries",
 ]

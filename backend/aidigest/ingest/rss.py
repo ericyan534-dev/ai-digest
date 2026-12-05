@@ -17,6 +17,7 @@ from aidigest.ingest._feed import (
     fetch_feed,
     iter_recent_entries,
 )
+from aidigest.ingest._health import note_error
 from aidigest.ingest._reader import fetch_readable
 from aidigest.ingest._util import log
 from aidigest.models import Family, Item
@@ -36,6 +37,7 @@ class RSSAdapter:
             parsed = await fetch_feed(self.url)
         except Exception as exc:
             log.warning("rss adapter %s failed to fetch %s: %s", self.name, self.url, exc)
+            note_error(exc)
             return []
 
         items: list[Item] = []
@@ -64,6 +66,7 @@ class RSSAdapter:
                 )
             except Exception as exc:
                 log.warning("rss adapter %s skipped a bad entry: %s", self.name, exc)
+                note_error(exc)
         return items
 
 

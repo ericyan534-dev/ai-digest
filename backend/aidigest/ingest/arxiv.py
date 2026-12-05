@@ -19,11 +19,12 @@ from urllib.parse import urlencode
 import feedparser
 
 from aidigest.ingest._feed import entry_author, entry_text, iter_recent_entries
+from aidigest.ingest._health import note_error
 from aidigest.ingest._util import log
 from aidigest.ingest.base import fetch_text, make_async_client
 from aidigest.models import Family, Item
 
-CATEGORIES: tuple[str, ...] = ("cs.CL", "cs.LG", "cs.AI")
+CATEGORIES: tuple[str, ...] = ("cs.CL", "cs.LG", "cs.AI", "cs.MA")
 _API = "https://export.arxiv.org/api/query"
 _MAX_RESULTS = 200
 
@@ -85,11 +86,13 @@ class ArxivAdapter:
                 text = await fetch_text(url, client=client)
         except Exception as exc:
             log.warning("arxiv adapter failed to fetch: %s", exc)
+            note_error(exc)
             return []
 
         parsed = feedparser.parse(text)
         if parsed.bozo and not parsed.entries:
             log.warning("arxiv feed parse error: %s", parsed.bozo_exception)
+            note_error(f"arxiv feed parse error: {parsed.bozo_exception}")
             return []
 
         items: list[Item] = []
@@ -103,6 +106,7 @@ class ArxivAdapter:
                     items.append(item)
             except Exception as exc:
                 log.warning("arxiv skipped a bad entry: %s", exc)
+                note_error(exc)
         return items
 
 

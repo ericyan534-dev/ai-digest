@@ -17,16 +17,17 @@ from typing import Any
 from aidigest.ingest._feed import (
     entry_author,
     entry_text,
-    fetch_feed,
+    fetch_first_feed,
     iter_recent_entries,
 )
+from aidigest.ingest._health import note_error
 from aidigest.ingest._util import after, log, parse_dt
 from aidigest.ingest.base import fetch_text
 from aidigest.models import Family, Item
 
 # The dependable structured source.
-API_URL = "https://huggingface.co/api/daily_papers"
-# RSS fallbacks (often broken; tried only if the JSON API yields nothing).
+API_URL = "https://huggingface.co/api/daily_papers?limit=100"
+# RSS fallbacks (often broken; tried only when the JSON API call fails).
 FEED_URLS: tuple[str, ...] = (
     "https://huggingface.co/papers/rss",
     "https://huggingface.co/papers.rss",
@@ -52,7 +53,11 @@ def _paper_to_item(entry: dict) -> Item | None:
         return None
     arxiv_id = str(paper.get("id") or "").strip() or None
     url = f"https://huggingface.co/papers/{arxiv_id}" if arxiv_id else entry.get("url")
-    published = parse_dt(entry.get("publishedAt") or paper.get("publishedAt"))
+    # Dated by when HF featured it (`submittedOnDailyAt`), not when the paper was
+    # written: a paper trending today may be days old, and must not fall outside the
+    # daily window. The paper's own date survives in `raw`.
+    paper_date = entry.get("publishedAt") or paper.get("publishedAt")
+    published = parse_dt(paper.get("submittedOnDailyAt") or paper_date)
     body = (paper.get("summary") or "").strip()[:4000]
     upvotes = int(paper.get("upvotes") or 0)
     metrics = {"hf_upvotes": upvotes} if upvotes else {}
@@ -65,7 +70,7 @@ def _paper_to_item(entry: dict) -> Item | None:
         published_at=published,
         raw_text=body,
         metrics=metrics,
-        raw={"arxiv_id": arxiv_id, "hf_link": url},
+        raw={"arxiv_id": arxiv_id, "hf_link": url, "paper_published_at": paper_date},
     )
 
 
@@ -114,18 +119,21 @@ class HFPapersAdapter:
 
     async def fetch(self, since: datetime) -> list[Item]:
         items = await self._fetch_json(since)
-        if items:
-            return items
+        if items is not None:
+            return items  # an empty list is a legitimately quiet day (weekends)
         return await self._fetch_rss(since)
 
-    async def _fetch_json(self, since: datetime) -> list[Item]:
+    async def _fetch_json(self, since: datetime) -> list[Item] | None:
+        """Papers from the JSON API, or None when the call itself failed."""
         try:
             data = json.loads(await fetch_text(API_URL))
         except Exception as exc:  # noqa: BLE001 — fall through to RSS
             log.warning("hf_papers JSON API failed: %s", exc)
-            return []
+            note_error(exc)
+            return None
         if not isinstance(data, list):
-            return []
+            note_error("hf_papers JSON API returned a non-list payload")
+            return None
         items: list[Item] = []
         for entry in data:
             if not isinstance(entry, dict):
@@ -136,18 +144,11 @@ class HFPapersAdapter:
                     items.append(item)
             except Exception as exc:  # noqa: BLE001
                 log.warning("hf_papers skipped a bad entry: %s", exc)
+                note_error(exc)
         return items
 
     async def _fetch_rss(self, since: datetime) -> list[Item]:
-        parsed: Any = None
-        for url in FEED_URLS:
-            try:
-                candidate = await fetch_feed(url)
-                if getattr(candidate, "entries", None):
-                    parsed = candidate
-                    break
-            except Exception as exc:  # noqa: BLE001
-                log.warning("hf_papers feed %s failed: %s", url, exc)
+        parsed = await fetch_first_feed(FEED_URLS, label="hf_papers")
         if parsed is None:
             return []
         items: list[Item] = []
@@ -158,6 +159,7 @@ class HFPapersAdapter:
                     items.append(item)
             except Exception as exc:  # noqa: BLE001
                 log.warning("hf_papers skipped a bad entry: %s", exc)
+                note_error(exc)
         return items
 
 

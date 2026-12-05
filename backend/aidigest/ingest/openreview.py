@@ -13,6 +13,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from aidigest.ingest._health import note_error
 from aidigest.ingest._util import after, html_to_text, log, parse_dt
 from aidigest.ingest.base import make_async_client, with_retry
 from aidigest.models import Family, Item
@@ -105,6 +106,7 @@ class OpenReviewAdapter:
                         notes = await _query_invitation(client, invitation)
                     except Exception as exc:
                         log.warning("openreview %s failed: %s", invitation, exc)
+                        note_error(exc)
                         continue
                     for note in notes:
                         item = self._accept(note, since, seen)
@@ -112,6 +114,7 @@ class OpenReviewAdapter:
                             items.append(item)
         except Exception as exc:
             log.warning("openreview adapter failed: %s", exc)
+            note_error(exc)
         return items
 
     @staticmethod
@@ -130,6 +133,7 @@ class OpenReviewAdapter:
             return item
         except Exception as exc:
             log.warning("openreview skipped a bad note: %s", exc)
+            note_error(exc)
             return None
 
 

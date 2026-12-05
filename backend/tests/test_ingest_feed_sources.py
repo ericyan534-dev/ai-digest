@@ -7,7 +7,8 @@ extraction (HF upvotes), and graceful failure.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -102,12 +103,19 @@ HF_JSON = """[
              "upvotes": 142, "authors": [{"name": "Ada Lovelace"}]}}
 ]"""
 
-HF_API_URL = "https://huggingface.co/api/daily_papers"
+HF_API_URL = "https://huggingface.co/api/daily_papers?limit=100"
 
 
 # --------------------------------------------------------------------------- #
 # arXiv
 # --------------------------------------------------------------------------- #
+
+
+def test_arxiv_covers_multi_agent_category() -> None:
+    from aidigest.ingest.arxiv import CATEGORIES, _build_query
+
+    assert "cs.MA" in CATEGORIES
+    assert "cat:cs.MA" in _build_query()
 
 
 async def test_arxiv_parses_and_filters_categories(httpx_mock: HTTPXMock) -> None:
@@ -208,6 +216,28 @@ async def test_hf_papers_extracts_upvotes_and_arxiv_id(httpx_mock: HTTPXMock) ->
     assert it.raw["arxiv_id"] == "2606.01234"
 
 
+async def test_hf_paper_is_dated_by_feature_date(httpx_mock: HTTPXMock) -> None:
+    # Paper written 5 days ago, featured today; since is 96h ago.
+    now = datetime.now(UTC)
+    five_days_ago = (now - timedelta(days=5)).strftime("%Y-%m-%d")
+    featured = now.strftime("%Y-%m-%dT00:00:00.000Z")
+    stale = (now - timedelta(days=9)).strftime("%Y-%m-%dT00:00:00.000Z")
+    payload = [
+        {"publishedAt": f"{five_days_ago}T19:00:00.000Z",
+         "paper": {"id": "2606.00001", "title": "Paper", "summary": "s", "upvotes": 9,
+                   "publishedAt": f"{five_days_ago}T00:00:00.000Z",
+                   "submittedOnDailyAt": featured}},
+        {"publishedAt": f"{stale[:10]}T19:00:00.000Z",
+         "paper": {"id": "2606.00002", "title": "Old", "summary": "s",
+                   "publishedAt": stale, "submittedOnDailyAt": stale}},
+    ]
+    httpx_mock.add_response(url=HF_API_URL, text=json.dumps(payload))
+    items = await HF.fetch(now - timedelta(hours=96))
+    assert [i.title for i in items] == ["Paper"]
+    assert items[0].raw["paper_published_at"].startswith(five_days_ago)
+    assert items[0].published_at.date() == now.date()
+
+
 @retrying
 async def test_hf_papers_falls_back_to_rss(httpx_mock: HTTPXMock) -> None:
     # JSON API returns junk -> adapter falls back to the RSS feed.
@@ -223,3 +253,40 @@ async def test_hf_papers_falls_back_to_rss(httpx_mock: HTTPXMock) -> None:
 async def test_hf_papers_all_feeds_fail(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_exception(httpx.ConnectError("down"))
     assert await HF.fetch(SINCE) == []
+
+
+# --------------------------------------------------------------------------- #
+# Source-health reporting for multi-URL / fallback adapters
+# --------------------------------------------------------------------------- #
+
+
+
+@retrying
+async def test_hf_empty_json_does_not_fall_back_to_rss(httpx_mock: HTTPXMock) -> None:
+    from aidigest.ingest.registry import ingest_with_report
+
+    httpx_mock.add_response(url=HF_API_URL, text="[]")
+    httpx_mock.add_response(text=HF_RSS)  # must not be requested
+    items, runs = await ingest_with_report(SINCE, adapters=[HF])
+    assert items == [] and runs[0].status == "empty"
+    assert all("rss" not in str(r.url) for r in httpx_mock.get_requests())
+
+
+@retrying
+async def test_smolai_failure_then_success_is_not_an_error(httpx_mock: HTTPXMock) -> None:
+    from aidigest.ingest.registry import ingest_with_report
+    from aidigest.ingest.smolai import FEED_URLS
+
+    httpx_mock.add_exception(httpx.ConnectError("down"), url=FEED_URLS[0])
+    httpx_mock.add_response(url=FEED_URLS[1], text=SMOLAI_RSS)
+    items, runs = await ingest_with_report(SINCE, adapters=[SMOLAI])
+    assert items and runs[0].status == "ok" and runs[0].error is None
+
+
+@retrying
+async def test_smolai_all_urls_failing_is_an_error(httpx_mock: HTTPXMock) -> None:
+    from aidigest.ingest.registry import ingest_with_report
+
+    httpx_mock.add_exception(httpx.ConnectError("down"))
+    _, runs = await ingest_with_report(SINCE, adapters=[SMOLAI])
+    assert runs[0].status == "error"

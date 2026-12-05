@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from aidigest.config import get_settings
+from aidigest.ingest._health import note_error
 from aidigest.ingest._util import log
 from aidigest.ingest.base import fetch_text
 
@@ -45,6 +46,7 @@ async def fetch_readable(
         readable = await fetch_text(f"{_JINA_PREFIX}{url}", client=client)
     except Exception as exc:  # noqa: BLE001 — reader is best-effort, never fatal
         log.warning("web reader failed for %s: %s", url, exc)
+        note_error(exc)
         return current_text
     readable = (readable or "").strip()
     if len(readable) > len(current_text.strip()):

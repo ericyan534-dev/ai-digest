@@ -1,44 +1,70 @@
-"""Hacker News adapter (Algolia API) — AI-relevant front-page + Show HN.
+"""Hacker News adapter (Algolia API) — AI-relevant stories + Show HN.
 
-Uses the free, no-auth HN Search API (Algolia). We pull recent front-page-ish
-stories (by points) and Show HN posts, filter to AI-relevant titles, and map to
-community Items carrying upvotes/comments metrics.
+Uses the free, no-auth HN Search API (Algolia). Three paginated queries: stories
+with >=100 points since `since`, stories with >=20 points from the last day, and
+Show HN with >=20 points since `since`. All results (Show HN included) are filtered
+to AI-relevant titles and mapped to community Items carrying upvotes/comments metrics.
+A failing page keeps the pages already fetched and is noted as a source error.
 
 API docs: https://hn.algolia.com/api  (search_by_date + numericFilters).
-No key required; respectful single-shot queries with retry.
+No key required; each request retries with backoff.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from aidigest.ingest._health import note_error
 from aidigest.ingest._util import after, is_ai_relevant, log, parse_dt
 from aidigest.ingest.base import make_async_client, with_retry
 from aidigest.models import Family, Item
 
 _ALGOLIA = "https://hn.algolia.com/api/v1/search_by_date"
-_MIN_POINTS = 20  # front-page floor; Show HN is included regardless via tag
 _HITS_PER_PAGE = 100
+# Per-query limits. The recent-story query only looks at the last day, so modest-
+# scoring fresh posts are caught without paging through weeks of them.
+_BIG_STORY_POINTS = 100
+_BIG_STORY_PAGES = 5
+_RECENT_STORY_POINTS = 20
+_RECENT_STORY_WINDOW = timedelta(hours=24)
+_RECENT_STORY_PAGES = 3
+_SHOW_HN_POINTS = 20
+_SHOW_HN_PAGES = 2
 
 
-async def _query(client: Any, *, tags: str, since_ts: int, numeric: str | None) -> list[dict]:
-    params: dict[str, str | int] = {
-        "tags": tags,
-        "hitsPerPage": _HITS_PER_PAGE,
-    }
-    if numeric:
-        params["numericFilters"] = f"created_at_i>{since_ts},{numeric}"
-    else:
-        params["numericFilters"] = f"created_at_i>{since_ts}"
+async def _query(
+    client: Any, *, tags: str, since_ts: int, min_points: int, max_pages: int
+) -> list[dict]:
+    """Hits for one query, following Algolia's `page` until a page is short.
 
-    async def _do() -> list[dict]:
-        resp = await client.get(_ALGOLIA, params=params)
-        resp.raise_for_status()
-        data = resp.json()
-        return list(data.get("hits", []))
+    If a page fails, the hits from earlier pages are kept and the failure is noted.
+    """
+    hits: list[dict] = []
+    for page in range(max_pages):
+        params: dict[str, str | int] = {
+            "tags": tags,
+            "hitsPerPage": _HITS_PER_PAGE,
+            "page": page,
+            "numericFilters": f"created_at_i>{since_ts},points>={min_points}",
+        }
 
-    return await with_retry(_do)
+        async def _do(params: dict[str, str | int] = params) -> list[dict]:
+            resp = await client.get(_ALGOLIA, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+            return list(data.get("hits", []))
+
+        try:
+            batch = await with_retry(_do)
+        except Exception as exc:
+            log.warning("hn query %s page %d failed: %s", tags, page, exc)
+            note_error(exc)
+            break
+        hits.extend(batch)
+        if len(batch) < _HITS_PER_PAGE:
+            break
+    return hits
 
 
 def _hit_to_item(hit: dict, *, family: Family) -> Item | None:
@@ -76,35 +102,45 @@ class HackerNewsAdapter:
 
     async def fetch(self, since: datetime) -> list[Item]:
         since_ts = int(since.timestamp())
+        recent_ts = int((datetime.now(UTC) - _RECENT_STORY_WINDOW).timestamp())
         try:
             async with make_async_client() as client:
-                front = await _query(
+                big = await _query(
                     client,
                     tags="story",
                     since_ts=since_ts,
-                    numeric=f"points>={_MIN_POINTS}",
+                    min_points=_BIG_STORY_POINTS,
+                    max_pages=_BIG_STORY_PAGES,
+                )
+                recent = await _query(
+                    client,
+                    tags="story",
+                    since_ts=recent_ts,
+                    min_points=_RECENT_STORY_POINTS,
+                    max_pages=_RECENT_STORY_PAGES,
                 )
                 show = await _query(
                     client,
                     tags="show_hn",
                     since_ts=since_ts,
-                    numeric=None,
+                    min_points=_SHOW_HN_POINTS,
+                    max_pages=_SHOW_HN_PAGES,
                 )
         except Exception as exc:
             log.warning("hn adapter failed: %s", exc)
+            note_error(exc)
             return []
 
         seen: set[str] = set()
         items: list[Item] = []
-        for hit in [*front, *show]:
+        for hit in [*big, *recent, *show]:
             try:
                 oid = str(hit.get("objectID") or "")
                 if oid and oid in seen:
                     continue
                 seen.add(oid)
                 title = hit.get("title") or hit.get("story_title") or ""
-                is_show = "show_hn" in (hit.get("_tags") or [])
-                if not is_show and not is_ai_relevant(title, hit.get("url")):
+                if not is_ai_relevant(title, hit.get("url")):
                     continue
                 item = _hit_to_item(hit, family=self.family)
                 if item is None:
@@ -114,6 +150,7 @@ class HackerNewsAdapter:
                 items.append(item)
             except Exception as exc:
                 log.warning("hn adapter skipped a bad hit: %s", exc)
+                note_error(exc)
         return items
 
 
