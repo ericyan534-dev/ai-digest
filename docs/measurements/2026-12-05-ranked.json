@@ -1,0 +1,117 @@
+{
+  "view": "ranked",
+  "since": "2026-11-29",
+  "until": "2026-12-04",
+  "pool_until": "2026-12-06T00:00:00+00:00",
+  "top_k": 3,
+  "excluded_reference_posts": 5,
+  "mixed_reference_stories": 0,
+  "summary": {
+    "days": 6,
+    "days_with_data": 4,
+    "n_consensus": 13,
+    "pool_recall": 0.7692307692307693,
+    "stage_recall": {
+      "event": 0.6923076923076923,
+      "in_event": 0.6153846153846154,
+      "relevant": 0.6153846153846154
+    },
+    "coverage": 0.23076923076923078,
+    "lead_days": 4,
+    "lead_in_pool_rate": 0.75,
+    "lead_hit_rate": 0.5
+  },
+  "days": [
+    {
+      "news_date": "2026-11-29",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-30",
+      "n_consensus": 6,
+      "pool_hits": 5,
+      "stage_hits": {
+        "relevant": 4,
+        "in_event": 4,
+        "event": 5
+      },
+      "issue_hits": 0,
+      "lead": "Anthropic CEO Dario Amodei proposed AI legislation principles and delayed the next model's pretraining to January while shifting 100+ staff to safety.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-12-01",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-12-02",
+      "n_consensus": 1,
+      "pool_hits": 1,
+      "stage_hits": {
+        "relevant": 1,
+        "in_event": 1,
+        "event": 1
+      },
+      "issue_hits": 1,
+      "lead": "Amazon released Ergo, a 1.1T-parameter open-weights MoE model with 55B active parameters and a 1M-token context window.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-12-03",
+      "n_consensus": 2,
+      "pool_hits": 2,
+      "stage_hits": {
+        "relevant": 2,
+        "in_event": 2,
+        "event": 2
+      },
+      "issue_hits": 1,
+      "lead": "Google released Gemini 4 Live and Live Translate, two real-time audio models with faster latency and 70+ languages",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-12-04",
+      "n_consensus": 4,
+      "pool_hits": 2,
+      "stage_hits": {
+        "relevant": 1,
+        "in_event": 1,
+        "event": 1
+      },
+      "issue_hits": 1,
+      "lead": "Cognition raised over $3B at a $78B valuation, with annualized revenue run rate exceeding $1.4B.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    }
+  ],
+  "match_errors": []
+}
