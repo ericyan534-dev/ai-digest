@@ -53,6 +53,11 @@ def run_scope(run_id: str) -> Iterator[None]:
         _run_id.reset(token)
 
 
+def current_run_id() -> str:
+    """The run id set by the enclosing ``run_scope``, or "" outside one."""
+    return _run_id.get()
+
+
 def _tagged(call: LLMCall) -> LLMCall:
     if call.run_id:
         return call

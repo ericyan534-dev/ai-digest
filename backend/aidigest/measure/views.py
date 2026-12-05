@@ -200,3 +200,71 @@ class PublishedPoolView(LegacyView):
             start, end, in_story=False, time_column="published_at"
         )
         return pool
+
+
+class EventsView:
+    """The events pipeline: items, their facts and the events they were grouped into.
+
+    Items count on the day they were published (many were backfilled long after),
+    so item candidates carry ``published_at``; events carry ``first_seen_at``.
+    """
+
+    name = "events"
+
+    def __init__(self, repo: Repo) -> None:
+        self.repo = repo
+
+    async def issues(self, *, start: datetime, end: datetime) -> list[IssueView]:
+        return []
+
+    async def pool(self, *, start: datetime, end: datetime) -> list[Candidate]:
+        return await self._items(start, end, "")
+
+    async def stages(self, *, start: datetime, end: datetime) -> dict[str, list[Candidate]]:
+        relevant = "AND f.relevant "
+        in_event = "AND EXISTS (SELECT 1 FROM event_items ei WHERE ei.item_id = i.id) "
+        return {
+            "relevant": await self._items(start, end, relevant),
+            "in_event": await self._items(start, end, in_event),
+            "event": await self._events(start, end),
+        }
+
+    async def _items(self, start: datetime, end: datetime, condition: str) -> list[Candidate]:
+        # The pool shows every item with its own embedding; the stages, which only
+        # hold items with facts, prefer the fact embedding the pipeline groups by.
+        embedding = "COALESCE(f.embedding, i.embedding)" if condition else "i.embedding"
+        async with self.repo.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                f"SELECT i.id, i.title, left(i.raw_text, %s) AS text, i.published_at, "
+                f"{embedding} AS embedding "
+                "FROM items i LEFT JOIN item_facts f ON f.item_id = i.id "
+                "WHERE i.published_at >= %s AND i.published_at <= %s "
+                f"{condition}ORDER BY i.published_at, i.id",
+                (POOL_TEXT_CHARS, start, end),
+            )
+            rows = await cur.fetchall()
+        return [
+            Candidate(
+                key=r["id"], title=r["title"], text=r["text"] or "", at=r["published_at"],
+                embedding=_embedding(r["embedding"]),
+            )
+            for r in rows
+        ]
+
+    async def _events(self, start: datetime, end: datetime) -> list[Candidate]:
+        async with self.repo.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT e.id, e.title, f.what, e.first_seen_at, e.embedding FROM events e "
+                "LEFT JOIN item_facts f ON f.item_id = e.primary_item_id "
+                "WHERE e.status = 'open' AND e.first_seen_at >= %s AND e.first_seen_at <= %s "
+                "ORDER BY e.first_seen_at, e.id",
+                (start, end),
+            )
+            rows = await cur.fetchall()
+        return [
+            Candidate(
+                key=r["id"], title=r["title"], text=r["what"] or "", at=r["first_seen_at"],
+                embedding=_embedding(r["embedding"]),
+            )
+            for r in rows
+        ]
