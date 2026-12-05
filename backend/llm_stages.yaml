@@ -1,0 +1,23 @@
+# Per-stage model, thinking level and output limit for every generation call.
+# Override the file location with AIDIGEST_LLM_STAGES.
+reference_extract: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
+match_confirm: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
+item_extract: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
+event_assign: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
+brief_write: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
+claim_verify: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
+
+reference_group: {model: gemini-4-hydrogen, thinking: medium, max_output_tokens: 8192}
+event_assign_retry: {model: gemini-4-hydrogen, thinking: medium, max_output_tokens: 8192}
+event_checklist: {model: gemini-4-hydrogen, thinking: medium, max_output_tokens: 8192}
+gap_check: {model: gemini-4-hydrogen, thinking: medium, max_output_tokens: 8192}
+personal_rerank: {model: gemini-4-hydrogen, thinking: medium, max_output_tokens: 8192}
+paper_read: {model: gemini-4-hydrogen, thinking: medium, max_output_tokens: 8192}
+story_write: {model: gemini-4-hydrogen, thinking: medium, max_output_tokens: 8192}
+consolidate: {model: gemini-4-hydrogen, thinking: medium, max_output_tokens: 8192}
+
+rank_list: {model: gemini-4-hydrogen, thinking: high, max_output_tokens: 16384}
+lead_candidates: {model: gemini-4-hydrogen, thinking: high, max_output_tokens: 16384}
+weekly_write: {model: gemini-4-hydrogen, thinking: high, max_output_tokens: 16384}
+
+judge: {model: gemini-4-carbon, thinking: high, max_output_tokens: 8192}

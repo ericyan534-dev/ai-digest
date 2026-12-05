@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -78,6 +79,9 @@ class Settings(BaseSettings):
     # digest ever comes back thin, raise this via the env var rather than
     # guessing.
     gemini_max_output_tokens: int = Field(default=8192, alias="GEMINI_MAX_OUTPUT_TOKENS")
+    gemini_default_thinking: Literal["low", "medium", "high", "xhigh"] = Field(default="medium", alias="GEMINI_DEFAULT_THINKING")
+    daily_budget_usd: float = Field(default=8.0, alias="AIDIGEST_DAILY_BUDGET_USD")
+    llm_ledger: Literal["memory", "db"] = Field(default="memory", alias="AIDIGEST_LLM_LEDGER")
     gemini_temperature: float = Field(default=0.7, alias="GEMINI_TEMPERATURE")
     http_max_retries: int = Field(default=5, alias="AIDIGEST_HTTP_MAX_RETRIES")
     http_timeout_seconds: float = Field(default=60.0, alias="AIDIGEST_HTTP_TIMEOUT")

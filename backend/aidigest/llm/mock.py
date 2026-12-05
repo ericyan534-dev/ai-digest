@@ -16,8 +16,11 @@ import hashlib
 import json
 import math
 import random
+from datetime import UTC, datetime
 
-from aidigest.llm.base import GenerationResult, JsonSchema, Message
+from aidigest.llm.base import GenerationResult, JsonSchema, Message, ThinkingLevel
+from aidigest.llm.ledger import LLMCall, get_ledger
+from aidigest.llm.stages import get_stage
 
 
 def _seed_from(text: str) -> int:
@@ -51,14 +54,20 @@ class MockLLMClient:
         prompt: str | list[Message],
         *,
         max_output_tokens: int | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         json_schema: JsonSchema = None,
+        stage: str | None = None,
+        thinking: ThinkingLevel | None = None,
+        model: str | None = None,
     ) -> str:
         result = await self.generate_detailed(
             prompt,
             max_output_tokens=max_output_tokens,
             temperature=temperature,
             json_schema=json_schema,
+            stage=stage,
+            thinking=thinking,
+            model=model,
         )
         return result.text
 
@@ -67,8 +76,11 @@ class MockLLMClient:
         prompt: str | list[Message],
         *,
         max_output_tokens: int | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         json_schema: JsonSchema = None,
+        stage: str | None = None,
+        thinking: ThinkingLevel | None = None,
+        model: str | None = None,
     ) -> GenerationResult:
         text = _prompt_to_text(prompt)
         seed = _seed_from(text)
@@ -77,13 +89,24 @@ class MockLLMClient:
             out = json.dumps(payload, ensure_ascii=False)
         else:
             out = _mock_prose(text, seed)
+        thinking_level = thinking or (get_stage(stage).thinking if stage else "")
+        await get_ledger().record(
+            LLMCall(
+                at=datetime.now(UTC),
+                stage=stage or "",
+                model=model or self.model,
+                thinking=thinking_level,
+            )
+        )
         return GenerationResult(
             text=out,
             truncated=False,
             prompt_tokens=max(1, len(text) // 4),
             output_tokens=max(1, len(out) // 4),
             thought_tokens=8,
-            model=self.model,
+            model=model or self.model,
+            stage=stage or "",
+            thinking=thinking_level,
         )
 
     # ------------------------------------------------------------------- embed

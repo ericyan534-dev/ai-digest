@@ -17,6 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application source
 COPY aidigest/ ./aidigest/
 COPY scripts/ ./scripts/
+COPY llm_stages.yaml ./
 
 # Switch to non-root user
 USER app

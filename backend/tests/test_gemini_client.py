@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import logging
 import math
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import httpx
@@ -21,13 +23,20 @@ import pytest
 
 from aidigest.config import Settings
 from aidigest.eval.rubric import rubric
-from aidigest.llm.base import LLMClient, Message
+from aidigest.llm.base import GenerationResult, LLMClient, Message
 from aidigest.llm.gemini import (
     GeminiClient,
     _extract_text,
     _l2_normalize,
     _prompt_to_contents,
     _sanitize_schema,
+)
+from aidigest.llm.ledger import (
+    BudgetExceeded,
+    LLMCall,
+    MemoryLedger,
+    get_ledger,
+    set_ledger,
 )
 
 
@@ -308,3 +317,180 @@ async def test_judge_empty_candidates() -> None:
     res = await client.judge(candidates=[], rubric=rubric())
     assert res["winner"] == 0
     assert res["scores"] == []
+
+
+# --------------------------------------------------------------------------- #
+# Stages, thinking level, call ledger, budget
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def ledger() -> Iterator[MemoryLedger]:
+    previous = get_ledger()
+    led = MemoryLedger()
+    set_ledger(led)
+    yield led
+    set_ledger(previous)
+
+
+def _reply(
+    finish: str = "STOP", text: str = "ok", *, prompt: int = 1000, out: int = 200, thought: int = 300
+) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "candidates": [{"finishReason": finish, "content": {"parts": [{"text": text}]}}],
+            "usageMetadata": {
+                "promptTokenCount": prompt,
+                "candidatesTokenCount": out,
+                "thoughtsTokenCount": thought,
+            },
+        },
+    )
+
+
+async def _run(
+    replies: list[httpx.Response],
+    sent: list[httpx.Request] | None = None,
+    **kwargs: object,
+) -> tuple[GenerationResult, list[httpx.Request]]:
+    """Call generate_detailed against canned replies; return (result, requests).
+
+    Pass ``sent`` to keep the request list even when the call raises.
+    """
+    requests: list[httpx.Request] = sent if sent is not None else []
+    queue = list(replies)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return queue.pop(0)
+
+    transport = httpx.MockTransport(handler)
+    with patch("aidigest.llm.gemini.make_async_client", _patched_client_factory(transport)):
+        client = GeminiClient(settings=_settings())
+        result = await client.generate_detailed("hello", **kwargs)  # type: ignore[arg-type]
+    return result, requests
+
+
+def _body(request: httpx.Request) -> dict:
+    return json.loads(request.content)  # type: ignore[no-any-return]
+
+
+async def test_stage_sets_model_thinking_and_limit(ledger: MemoryLedger) -> None:
+    result, requests = await _run([_reply()], stage="rank_list")
+    assert "/models/gemini-4-hydrogen:generateContent" in str(requests[0].url)
+    cfg = _body(requests[0])["generationConfig"]
+    assert cfg["thinkingConfig"] == {"thinkingLevel": "high"}
+    assert cfg["maxOutputTokens"] == 16384
+    assert cfg["temperature"] == 0.3
+    assert (result.stage, result.thinking, result.model) == ("rank_list", "high", "gemini-4-hydrogen")
+
+
+async def test_explicit_arguments_beat_the_stage(ledger: MemoryLedger) -> None:
+    _, requests = await _run(
+        [_reply()],
+        stage="rank_list",
+        thinking="low",
+        model="gemini-4-neon",
+        max_output_tokens=500,
+        temperature=0.9,
+    )
+    assert "/models/gemini-4-neon:generateContent" in str(requests[0].url)
+    cfg = _body(requests[0])["generationConfig"]
+    assert cfg["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert (cfg["maxOutputTokens"], cfg["temperature"]) == (500, 0.9)
+
+
+async def test_non_gemini4_model_sends_no_thinking_config(ledger: MemoryLedger) -> None:
+    _, requests = await _run([_reply()], model="gemini-3.5-flash", thinking="high")
+    assert "thinkingConfig" not in _body(requests[0])["generationConfig"]
+
+
+async def test_unstaged_call_uses_settings_defaults(ledger: MemoryLedger) -> None:
+    _, requests = await _run([_reply()], model="gemini-4-hydrogen")
+    cfg = _body(requests[0])["generationConfig"]
+    assert cfg["thinkingConfig"] == {"thinkingLevel": "medium"}
+    assert (cfg["maxOutputTokens"], cfg["temperature"]) == (8192, 0.7)
+
+
+async def test_call_is_recorded_with_cost(ledger: MemoryLedger) -> None:
+    result, _ = await _run([_reply()], stage="item_extract")
+    call = ledger.calls[-1]
+    assert (call.stage, call.thinking, call.ok) == ("item_extract", "low", True)
+    assert call.cost_usd == pytest.approx(0.00525)
+    assert (call.prompt_tokens, call.output_tokens, call.thought_tokens) == (1000, 200, 300)
+    assert result.cost_usd == pytest.approx(0.00525)
+
+
+async def test_failed_call_is_recorded_and_raised(ledger: MemoryLedger) -> None:
+    with pytest.raises(httpx.HTTPStatusError):
+        await _run([httpx.Response(400, json={"error": "bad"})], stage="item_extract")
+    assert [(c.ok, c.cost_usd) for c in ledger.calls] == [(False, 0.0)]
+
+
+async def test_truncated_json_retries_with_doubled_limit(ledger: MemoryLedger) -> None:
+    schema = {"type": "object", "properties": {"a": {"type": "string"}}}
+    result, requests = await _run(
+        [_reply("MAX_TOKENS", '{"a": "tr'), _reply("STOP", '{"a": "x"}')],
+        stage="item_extract",
+        json_schema=schema,
+    )
+    limits = [_body(r)["generationConfig"]["maxOutputTokens"] for r in requests]
+    assert limits == [4096, 8192]
+    assert len(ledger.calls) == 2 and ledger.calls[0].truncated is True
+    assert result.text == '{"a": "x"}' and result.truncated is False
+    assert result.cost_usd == pytest.approx(0.0105)
+    assert (result.prompt_tokens, result.output_tokens, result.thought_tokens) == (2000, 400, 600)
+
+
+async def test_truncated_json_retry_is_capped(ledger: MemoryLedger) -> None:
+    schema = {"type": "object", "properties": {"a": {"type": "string"}}}
+    _, requests = await _run(
+        [_reply("MAX_TOKENS"), _reply("STOP")], json_schema=schema, max_output_tokens=60000
+    )
+    assert _body(requests[1])["generationConfig"]["maxOutputTokens"] == 65536
+
+
+async def test_truncated_text_is_not_retried(ledger: MemoryLedger) -> None:
+    result, requests = await _run([_reply("MAX_TOKENS")])
+    assert len(requests) == 1 and result.truncated is True
+
+
+async def test_budget_exceeded_raises_before_any_request(ledger: MemoryLedger) -> None:
+    await ledger.record(
+        LLMCall(at=datetime.now(UTC), stage="x", model="gemini-4-hydrogen", cost_usd=8.01)
+    )
+    sent: list[httpx.Request] = []
+    with pytest.raises(BudgetExceeded):
+        await _run([_reply()], sent, stage="item_extract")
+    assert sent == []
+    assert len(ledger.calls) == 1
+
+
+async def test_budget_zero_disables_the_check(ledger: MemoryLedger) -> None:
+    await ledger.record(
+        LLMCall(at=datetime.now(UTC), stage="x", model="gemini-4-hydrogen", cost_usd=100.0)
+    )
+    settings = Settings(GEMINI_API_KEY="k", AIDIGEST_LLM_MOCK=False, AIDIGEST_DAILY_BUDGET_USD=0)  # type: ignore[call-arg]
+    transport = httpx.MockTransport(lambda r: _reply())
+    with patch("aidigest.llm.gemini.make_async_client", _patched_client_factory(transport)):
+        res = await GeminiClient(settings=settings).generate_detailed("hi")
+    assert res.text == "ok"
+
+
+class _BrokenLedger:
+    async def record(self, call: LLMCall) -> None:
+        raise RuntimeError("database down")
+
+    async def spent_since(self, since: datetime) -> float:
+        return 0.0
+
+
+async def test_ledger_write_failure_does_not_lose_the_result(
+    ledger: MemoryLedger, caplog: pytest.LogCaptureFixture
+) -> None:
+    set_ledger(_BrokenLedger())
+    with caplog.at_level(logging.ERROR, logger="aidigest.llm"):
+        result, _ = await _run([_reply()], stage="item_extract")
+    assert result.text == "ok"
+    assert "item_extract" in caplog.text and "gemini-4-hydrogen" in caplog.text

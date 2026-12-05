@@ -36,9 +36,11 @@ ALL LLM clients (mock and real Gemini) MUST satisfy `LLMClient`.
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel
+
+ThinkingLevel = Literal["low", "medium", "high", "xhigh"]
 
 
 class Message(BaseModel):
@@ -57,6 +59,10 @@ class GenerationResult(BaseModel):
     output_tokens: int = 0
     thought_tokens: int = 0
     model: str = ""
+    stage: str = ""
+    thinking: str = ""
+    cost_usd: float = 0.0
+    duration_ms: int = 0
 
 
 # A JSON schema dict (subset) or None.
@@ -80,8 +86,11 @@ class LLMClient(Protocol):
         prompt: str | list[Message],
         *,
         max_output_tokens: int | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         json_schema: JsonSchema = None,
+        stage: str | None = None,
+        thinking: ThinkingLevel | None = None,
+        model: str | None = None,
     ) -> str:
         """Generate text (or a JSON string when json_schema is provided).
 
@@ -92,9 +101,16 @@ class LLMClient(Protocol):
                 explicitly — a reasoning model spends thoughts from this same
                 budget, and JSON-mode output that hits the cap comes back
                 TRUNCATED and unparseable.
-            temperature: sampling temperature.
+            temperature: sampling temperature; None uses the stage's value, else 0.7.
             json_schema: when provided, the model returns JSON conforming to it;
                 the returned string is parseable JSON.
+            stage: a name from ``llm_stages.yaml``; supplies model, thinking level,
+                output limit and temperature, and labels the ledger entry.
+            thinking: thinking level override (Gemini 4 models only).
+            model: model override.
+
+        Model, thinking, output limit and temperature resolve as: explicit
+        argument, else the stage's config, else settings.
 
         Returns:
             The visible (non-thought) text. NEVER raises on MAX_TOKENS — returns
@@ -108,8 +124,11 @@ class LLMClient(Protocol):
         prompt: str | list[Message],
         *,
         max_output_tokens: int | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         json_schema: JsonSchema = None,
+        stage: str | None = None,
+        thinking: ThinkingLevel | None = None,
+        model: str | None = None,
     ) -> GenerationResult:
         """Like `generate()` but returns a GenerationResult with token/truncation metadata."""
         ...

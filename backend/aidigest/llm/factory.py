@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from aidigest.config import Settings, get_settings
 from aidigest.llm.base import LLMClient
+from aidigest.llm.ledger import DbLedger, get_ledger, set_ledger
 from aidigest.llm.mock import MockLLMClient
 
 
@@ -23,6 +24,8 @@ def get_llm(settings: Settings | None = None) -> LLMClient:
                                    the mock path never needs the real deps/key).
     """
     settings = settings or get_settings()
+    if settings.llm_ledger == "db" and not isinstance(get_ledger(), DbLedger):
+        set_ledger(DbLedger())
     if settings.llm_mock:
         return MockLLMClient(
             model=settings.gemini_model,

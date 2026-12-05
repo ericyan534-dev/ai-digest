@@ -25,12 +25,17 @@ from __future__ import annotations
 import json
 import logging
 import math
-from typing import Any
+import time
+from datetime import UTC, datetime
+from typing import Any, cast
 
 from aidigest.config import Settings, get_settings
 from aidigest.eval.rubric import criteria_names
 from aidigest.ingest.base import make_async_client, with_retry
-from aidigest.llm.base import GenerationResult, JsonSchema, Message
+from aidigest.llm.base import GenerationResult, JsonSchema, Message, ThinkingLevel
+from aidigest.llm.ledger import LLMCall, check_budget, get_ledger
+from aidigest.llm.pricing import cost_usd
+from aidigest.llm.stages import get_stage
 from aidigest.obs.langfuse import get_tracer
 
 logger = logging.getLogger("aidigest.llm")
@@ -38,6 +43,8 @@ logger = logging.getLogger("aidigest.llm")
 # Embeddings are batched one-request-per-text (embedContent is single-content);
 # generation is one request per prompt.
 _EMBED_TASK_DEFAULT = "RETRIEVAL_DOCUMENT"
+# Ceiling for the one doubled-limit retry after a truncated JSON response.
+_MAX_LIMIT = 65_536
 
 
 def _l2_normalize(vec: list[float], *, dim: int) -> list[float]:
@@ -93,6 +100,14 @@ def _extract_text(candidate: dict) -> str:
     return "".join(chunks)
 
 
+async def _record(call: LLMCall) -> None:
+    """Write the ledger entry; a failed write must not lose a call that was already paid for."""
+    try:
+        await get_ledger().record(call)
+    except Exception:
+        logger.exception("ledger write failed for stage=%r model=%s", call.stage, call.model)
+
+
 def _usage_tokens(payload: dict) -> tuple[int, int, int]:
     """Return (prompt, output, thought) token counts from usageMetadata."""
     usage = payload.get("usageMetadata") or {}
@@ -143,14 +158,20 @@ class GeminiClient:
         prompt: str | list[Message],
         *,
         max_output_tokens: int | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         json_schema: JsonSchema = None,
+        stage: str | None = None,
+        thinking: ThinkingLevel | None = None,
+        model: str | None = None,
     ) -> str:
         result = await self.generate_detailed(
             prompt,
             max_output_tokens=max_output_tokens,
             temperature=temperature,
             json_schema=json_schema,
+            stage=stage,
+            thinking=thinking,
+            model=model,
         )
         return result.text
 
@@ -159,65 +180,126 @@ class GeminiClient:
         prompt: str | list[Message],
         *,
         max_output_tokens: int | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         json_schema: JsonSchema = None,
+        stage: str | None = None,
+        thinking: ThinkingLevel | None = None,
+        model: str | None = None,
     ) -> GenerationResult:
+        cfg = get_stage(stage) if stage else None
+        model_name = model or (cfg.model if cfg else self.model)
+        level = thinking or (
+            cfg.thinking if cfg else cast(ThinkingLevel, self._settings.gemini_default_thinking)
+        )
+        budget = (
+            max_output_tokens
+            or (cfg.max_output_tokens if cfg else 0)
+            or self._settings.gemini_max_output_tokens
+        )
+        temp = temperature if temperature is not None else (cfg.temperature if cfg else 0.7)
+        sends_thinking = model_name.startswith("gemini-4")
+
         contents, system = _prompt_to_contents(prompt)
-        budget = max_output_tokens or self._settings.gemini_max_output_tokens
-        gen_config: dict[str, Any] = {
-            "maxOutputTokens": budget,
-            "temperature": temperature,
-        }
-        if json_schema is not None:
-            gen_config["responseMimeType"] = "application/json"
-            gen_config["responseSchema"] = _sanitize_schema(json_schema)
+        url = f"{self._base_url}/models/{model_name}:generateContent"
+        spent = 0.0
+        tokens = [0, 0, 0]  # prompt, output, thought, summed over a retry
+        duration = 0
+        retried = False
+        while True:
+            gen_config: dict[str, Any] = {"maxOutputTokens": budget, "temperature": temp}
+            if sends_thinking:
+                gen_config["thinkingConfig"] = {"thinkingLevel": level}
+            if json_schema is not None:
+                gen_config["responseMimeType"] = "application/json"
+                gen_config["responseSchema"] = _sanitize_schema(json_schema)
+            body: dict[str, Any] = {"contents": contents, "generationConfig": gen_config}
+            if system is not None:
+                body["systemInstruction"] = {"parts": [{"text": system}]}
 
-        body: dict[str, Any] = {"contents": contents, "generationConfig": gen_config}
-        if system is not None:
-            body["systemInstruction"] = {"parts": [{"text": system}]}
+            if self._settings.daily_budget_usd > 0:
+                await check_budget(limit_usd=self._settings.daily_budget_usd)
+            call = LLMCall(
+                at=datetime.now(UTC),
+                stage=stage or "",
+                model=model_name,
+                thinking=level if sends_thinking else "",
+            )
+            started = time.monotonic()
+            try:
+                payload = await self._post(url, body)
+            except Exception:
+                call.duration_ms = int((time.monotonic() - started) * 1000)
+                call.ok = False
+                await _record(call)
+                raise
+            call.duration_ms = int((time.monotonic() - started) * 1000)
 
-        url = f"{self._base_url}/models/{self.model}:generateContent"
-        payload = await self._post(url, body)
+            candidates = payload.get("candidates") or []
+            text = ""
+            finish_reason = ""
+            if candidates:
+                text = _extract_text(candidates[0])
+                finish_reason = candidates[0].get("finishReason", "") or ""
 
-        candidates = payload.get("candidates") or []
-        text = ""
-        finish_reason = ""
-        if candidates:
-            text = _extract_text(candidates[0])
-            finish_reason = candidates[0].get("finishReason", "") or ""
-
-        prompt_tok, output_tok, thought_tok = _usage_tokens(payload)
-        if finish_reason == "MAX_TOKENS":
-            # Truncation is why a JSON-mode response silently fails to parse and the
-            # caller ends up with an empty digest. Say so in the run log.
-            logger.warning(
-                "gemini truncated: finish_reason=MAX_TOKENS budget=%d output_tokens=%d "
-                "thought_tokens=%d json_mode=%s",
-                budget,
+            prompt_tok, output_tok, thought_tok = _usage_tokens(payload)
+            call.prompt_tokens, call.output_tokens, call.thought_tokens = (
+                prompt_tok,
                 output_tok,
                 thought_tok,
-                json_schema is not None,
             )
-        get_tracer().generation(
-            name="gemini.generate",
-            model=self.model,
-            prompt=_prompt_preview(prompt),
-            output=text,
-            usage={
-                "prompt_tokens": prompt_tok,
-                "output_tokens": output_tok,
-                "thought_tokens": thought_tok,
-            },
-            metadata={"json_mode": json_schema is not None, "finish_reason": finish_reason},
-        )
-        return GenerationResult(
-            text=text,
-            truncated=finish_reason == "MAX_TOKENS",
-            prompt_tokens=prompt_tok,
-            output_tokens=output_tok,
-            thought_tokens=thought_tok,
-            model=self.model,
-        )
+            call.truncated = finish_reason == "MAX_TOKENS"
+            call.cost_usd = cost_usd(
+                model_name,
+                prompt_tokens=prompt_tok,
+                output_tokens=output_tok,
+                thought_tokens=thought_tok,
+            )
+            await _record(call)
+            spent += call.cost_usd
+            tokens[0] += prompt_tok
+            tokens[1] += output_tok
+            tokens[2] += thought_tok
+            duration += call.duration_ms
+
+            if call.truncated:
+                # Truncation is why a JSON-mode response silently fails to parse and the
+                # caller ends up with an empty digest. Say so in the run log.
+                logger.warning(
+                    "gemini truncated: finish_reason=MAX_TOKENS budget=%d output_tokens=%d "
+                    "thought_tokens=%d json_mode=%s",
+                    budget,
+                    output_tok,
+                    thought_tok,
+                    json_schema is not None,
+                )
+            get_tracer().generation(
+                name="gemini.generate",
+                model=model_name,
+                prompt=_prompt_preview(prompt),
+                output=text,
+                usage={
+                    "prompt_tokens": prompt_tok,
+                    "output_tokens": output_tok,
+                    "thought_tokens": thought_tok,
+                },
+                metadata={"json_mode": json_schema is not None, "finish_reason": finish_reason},
+            )
+            if call.truncated and json_schema is not None and not retried and budget < _MAX_LIMIT:
+                retried = True
+                budget = min(budget * 2, _MAX_LIMIT)
+                continue
+            return GenerationResult(
+                text=text,
+                truncated=call.truncated,
+                prompt_tokens=tokens[0],
+                output_tokens=tokens[1],
+                thought_tokens=tokens[2],
+                model=model_name,
+                stage=stage or "",
+                thinking=call.thinking,
+                cost_usd=spent,
+                duration_ms=duration,
+            )
 
     # ------------------------------------------------------------------- embed
     async def embed(
