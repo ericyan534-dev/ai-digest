@@ -1,0 +1,831 @@
+{
+  "view": "legacy",
+  "since": "2026-10-04",
+  "until": "2026-12-04",
+  "pool_until": "2026-12-06T00:00:00+00:00",
+  "top_k": 3,
+  "excluded_reference_posts": 44,
+  "mixed_reference_stories": 0,
+  "summary": {
+    "days": 62,
+    "days_with_data": 34,
+    "n_consensus": 125,
+    "pool_recall": 0.416,
+    "stage_recall": {
+      "in_story": 0.256
+    },
+    "coverage": 0.312,
+    "lead_days": 49,
+    "lead_in_pool_rate": 0.5510204081632653,
+    "lead_hit_rate": 0.24489795918367346
+  },
+  "days": [
+    {
+      "news_date": "2026-10-04",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-05",
+      "n_consensus": 1,
+      "pool_hits": 1,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 0,
+      "lead": "Prime Intellect launched Prime Inference, a serving platform for frontier open-source models offering serverless endpoints and reserved capacity.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-06",
+      "n_consensus": 4,
+      "pool_hits": 1,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 1,
+      "lead": "Reflection announced Beam, a text-only 501B-total, 23B-active MoE model for coding, agentic, and scientific work.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-07",
+      "n_consensus": 6,
+      "pool_hits": 3,
+      "stage_hits": {
+        "in_story": 2
+      },
+      "issue_hits": 3,
+      "lead": "OpenAI published 722 math manuscripts from an unreleased internal model in a public GitHub repository, solving 90 of the top 500 open math problems.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-08",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Anthropic released Claude Haiku 5.5, a small model with 1M-token context priced to match OpenAI's GPT-6 Luna.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-09",
+      "n_consensus": 1,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 1,
+      "lead": "OpenAI rolled out Ultrafast mode for GPT-6.1 Sol in the API, Codex, and ChatGPT Work, offering up to 8x faster speeds.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-10",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "TypeSafe announced its Series AI and Sequoia leaked that TypeSafe's Jev crossed $100M ARR in its first week",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-11",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-12",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Nvidia is in early-stage talks to increase its investment in Reflection AI, offer computing power, or potentially acquire the startup.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-13",
+      "n_consensus": 4,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 2
+      },
+      "issue_hits": 2,
+      "lead": "Meta Superintelligence Labs launched Muse Wonder and Muse Wonder Full, its second-generation frontier AI model family.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-14",
+      "n_consensus": 5,
+      "pool_hits": 5,
+      "stage_hits": {
+        "in_story": 5
+      },
+      "issue_hits": 4,
+      "lead": "Google released Gemini 4 Argon globally for coding, knowledge work, enterprise workflows, and cyber defense.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-15",
+      "n_consensus": 3,
+      "pool_hits": 1,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "SpaceXAI released Grok Voice 3.0, which ranked #1 on Artificial Analysis's Speech-to-Speech Index at 86.9.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-16",
+      "n_consensus": 5,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 2,
+      "lead": "Meta released Muse Spark Open, an 816B-total, 42B-active MoE model with a 1M-token context window under a custom license.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-17",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-18",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-19",
+      "n_consensus": 2,
+      "pool_hits": 1,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 1,
+      "lead": "DeepSeek released DeepSeek-V4.1-Flash-1017 with improved reasoning, coding, agentic, and visual performance and a smaller KV cache",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-20",
+      "n_consensus": 3,
+      "pool_hits": 1,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 2,
+      "lead": "MiniMax launched MiniMax M3.1 Flash, revealing it was the stealth Space Bunny model, with weights arriving October 23.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-21",
+      "n_consensus": 3,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 1,
+      "lead": "DeepSeek open-sourced DeepInfer, its production inference engine, alongside an engineering report detailing 155 trillion daily tokens.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-22",
+      "n_consensus": 4,
+      "pool_hits": 3,
+      "stage_hits": {
+        "in_story": 3
+      },
+      "issue_hits": 0,
+      "lead": "Calif researchers under OpenAI's Patch the Planet and Wiz independently discovered two critical PHP2Shell vulnerabilities in core PHP, prompting a coordinated patch release.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-23",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "A 48-hour wave of critical disclosures and breaches hit PHP, GitLab, Node.js, LiteLLM, Railway, Zeabur, eMudhra, and Quest Diagnostics.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-24",
+      "n_consensus": 1,
+      "pool_hits": 1,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 1,
+      "lead": "Moonshot launched Kimi K3.1 Pro, a 2.8T-parameter MoE model with Standard and Highspeed APIs, promising open weights on November 4.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-25",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-26",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Block unveiled Dessa, a real-time conversational AI model trained from scratch exclusively on human speech without text.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-27",
+      "n_consensus": 4,
+      "pool_hits": 3,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 2,
+      "lead": "Anthropic publicly filed its S-1 with the SEC for a Nasdaq IPO under the ticker ANT.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-28",
+      "n_consensus": 10,
+      "pool_hits": 3,
+      "stage_hits": {
+        "in_story": 2
+      },
+      "issue_hits": 3,
+      "lead": "Google DeepMind introduced Genie 4, a real-time interactive world model featuring native audio, physics, and Gemini planning.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-29",
+      "n_consensus": 4,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 2,
+      "lead": "Google DeepMind announced Gemini 4 Carbon, a frontier model for cybersecurity and long-horizon tasks, topping Artificial Analysis Intelligence Index v5.",
+      "lead_in_pool": false,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-30",
+      "n_consensus": 3,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Epoch AI found that GLM 5.3 autonomously built Firefox exploits for six recent versions and discovered a bug patched in Firefox 159.0.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-10-31",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Google admitted AI Mode hurts Search revenue due to lower monetization, triggering a 15% ($500B) stock drop.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-01",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-02",
+      "n_consensus": 2,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "OpenAI released GPT-Rosalind-6, a frontier reasoning model for biology, drug discovery, and translational medicine.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-03",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Alex Zhang and coauthors demonstrated Weight Space Programming, where LLMs directly read, debug, and write neural network weights.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-04",
+      "n_consensus": 4,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 2
+      },
+      "issue_hits": 1,
+      "lead": "Latent Space shared an exclusive interview on its history.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-05",
+      "n_consensus": 5,
+      "pool_hits": 3,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 0,
+      "lead": "OpenAI launched ChatGPT Images 2.6 and two API models, Flare and Sunburst, with GIF and SVG support.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-06",
+      "n_consensus": 5,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 3,
+      "lead": "Thinking Machines released Inkling 2 Small, a 594B-total, 17B-active multimodal MoE model on Tinker, with Apache 2.0 weights promised next week.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-07",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Anthropic's annual run rate reached $80B in October as market rout lowered IPO valuation estimates toward $1T",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-08",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-09",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-10",
+      "n_consensus": 2,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 2
+      },
+      "issue_hits": 2,
+      "lead": "Anthropic released Claude Fable 5.2 and Claude Mythos 5.2, with Fable 5.2 taking the #1 spot on major LLM leaderboards.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-11",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Mercor raised a $750M Series D at a $20B valuation after reaching $3B in annualized revenue.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-12",
+      "n_consensus": 5,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Google launched Gemini Decision 1 and the Gemini Decisions API, a multimodal decision model supporting up to 1,000 questions per request.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-13",
+      "n_consensus": 5,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 2,
+      "lead": "Jensen Huang resigned as CEO, president, and board member of NVIDIA after 33 years, with CFO Colette Kress serving as interim CEO.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-14",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "AIE CODE speakers and Dex introduced the No AI Slop manifesto, which reached the Hacker News front page.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-15",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-16",
+      "n_consensus": 2,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Google presented its AI Hypercomputer, TPU advancements, and a preview of Project Suncatcher for space-based compute.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-17",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Perplexity crossed a $1B annual revenue run rate, up 4x in 2026.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-18",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "OpenAI released GPT-6.2 Astra and GPT-6.2 Sol, offering improved efficiency and FrontierMath performance alongside mixed early user reviews.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-19",
+      "n_consensus": 5,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 1,
+      "lead": "Google DeepMind released Gemini 4 Neon, a midtier model with a 1M-token context window priced at $3 input and $15 output per million tokens.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-20",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Anthropic completed the largest IPO in history on Nasdaq under $ANT, raising $81.3B at $83 per share and closing at $97.17.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-21",
+      "n_consensus": 1,
+      "pool_hits": 1,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Anthropic's Levent Alp\u00f6ge and Alessandro Masullo independently claimed proofs of the Riemann Hypothesis using Claude-driven Lean code and a 940-page human draft.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-22",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-23",
+      "n_consensus": 1,
+      "pool_hits": 1,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Thinking Machines released Inkling 2 Mini, a 26.4B-parameter open-weight reasoning model that leads under-100B models on DeepSWE.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-24",
+      "n_consensus": 10,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 4,
+      "lead": "Nvidia's board unanimously reinstated Jensen Huang as president, CEO, and board director 11 days after his resignation.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-25",
+      "n_consensus": 2,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Cognition released SWE-2.1, a pure-RL model trained on Kimi K3, free on Devin paid tiers for two weeks.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-26",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-27",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "OpenAI's Astra 6.2 and Sol 6.2 updates drew criticism after showing significant reductions in reasoning and output tokens.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-28",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Latent Space interviewed G2i CEO Gabe Greenberg on the coding training-data market, where year-old startups make ~$100M/year from frontier labs.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-29",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-30",
+      "n_consensus": 6,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Anthropic CEO Dario Amodei proposed AI legislation principles and delayed the next model's pretraining to January while shifting 100+ staff to safety.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-12-01",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-12-02",
+      "n_consensus": 1,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 1,
+      "lead": "Amazon released Ergo, a 1.1T-parameter open-weights MoE model with 55B active parameters and a 1M-token context window.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-12-03",
+      "n_consensus": 2,
+      "pool_hits": 2,
+      "stage_hits": {
+        "in_story": 1
+      },
+      "issue_hits": 0,
+      "lead": "Google released Gemini 4 Live and Live Translate, two real-time audio models with faster latency and 70+ languages",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-12-04",
+      "n_consensus": 4,
+      "pool_hits": 0,
+      "stage_hits": {
+        "in_story": 0
+      },
+      "issue_hits": 0,
+      "lead": "Cognition raised over $3B at a $78B valuation, with annualized revenue run rate exceeding $1.4B.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    }
+  ],
+  "match_errors": []
+}

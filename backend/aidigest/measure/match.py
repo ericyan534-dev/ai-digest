@@ -137,6 +137,50 @@ async def _embed_missing(
     return out
 
 
+def _candidate_text(c: Candidate) -> str:
+    return f"{c.title}\n{c.text}"
+
+
+async def embed_candidates(
+    candidates: list[Candidate],
+    *,
+    llm: LLMClient,
+    memo: dict[str, list[float]],
+    semaphore: asyncio.Semaphore,
+) -> int:
+    """Embed, once each, the distinct candidates that have no usable embedding and
+    are not in ``memo``; store the vectors in ``memo``. Batches of 100 run
+    concurrently under ``semaphore``. Returns the number of texts embedded.
+
+    Calling this before several concurrent ``match_events`` calls that share
+    ``memo`` keeps them from embedding the same candidate again each.
+    """
+    todo: dict[str, Candidate] = {}
+    for c in candidates:
+        usable = c.embedding is not None and len(c.embedding) == llm.embed_dim
+        if not usable and c.key not in memo:
+            todo.setdefault(c.key, c)
+    pending = list(todo.values())
+
+    async def one(batch: list[Candidate]) -> None:
+        async with semaphore:
+            vectors = await llm.embed(
+                [_candidate_text(c) for c in batch], task_type="SEMANTIC_SIMILARITY"
+            )
+        for c, vec in zip(batch, vectors, strict=True):
+            memo[c.key] = vec
+
+    outcomes = await asyncio.gather(
+        *(one(pending[i : i + EMBED_BATCH]) for i in range(0, len(pending), EMBED_BATCH)),
+        return_exceptions=True,
+    )
+    # let every batch finish, then raise the first failure
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+    return len(pending)
+
+
 def _one_line(text: str) -> str:
     return " ".join(text.split())
 
@@ -220,7 +264,7 @@ async def match_events(
     ]
     limit = semaphore if semaphore is not None else asyncio.Semaphore(concurrency)
     cand_vecs = await _embed_missing(
-        [f"{c.title}\n{c.text}" for c in cands], known_vecs, llm, limit
+        [_candidate_text(c) for c in cands], known_vecs, llm, limit
     )
     for c, vec in zip(cands, cand_vecs, strict=True):
         if vec is not None and vec is not c.embedding:  # newly embedded or from the memo

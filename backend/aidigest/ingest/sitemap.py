@@ -16,7 +16,7 @@ from datetime import datetime
 
 import httpx
 
-from aidigest.ingest._health import note_error
+from aidigest.ingest._health import note_error, note_known
 from aidigest.ingest._util import after, log, parse_dt
 from aidigest.ingest.base import fetch_text, make_async_client
 from aidigest.models import Family, Item, content_hash
@@ -140,7 +140,9 @@ class SitemapAdapter:
             if skip_known and self.known_ids is not None and fresh:
                 ids = {content_hash(url=loc, text=""): loc for loc, _ in fresh}
                 stored = await self.known_ids(list(ids))
-                fresh = [(loc, mod) for loc, mod in fresh if content_hash(url=loc, text="") not in stored]
+                kept = [(loc, mod) for loc, mod in fresh if content_hash(url=loc, text="") not in stored]
+                note_known(len(fresh) - len(kept))
+                fresh = kept
             if report_truncation and len(fresh) > limit:
                 note_error(f"{self.name}: {len(fresh)} pages in range, keeping the newest {limit}")
             fresh = fresh[:limit]

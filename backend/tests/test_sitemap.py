@@ -194,3 +194,27 @@ async def test_interstitial_or_empty_titles_are_skipped_with_an_error(
     with collecting() as seen:
         assert await _adapter().fetch(SINCE) == []
     assert seen.count == 1
+
+
+@retrying
+async def test_a_run_where_every_page_is_already_stored_reports_ok_with_nothing_new(
+    httpx_mock: HTTPXMock,
+) -> None:
+    from aidigest.ingest.registry import ingest_with_report
+    from aidigest.models import content_hash
+
+    rows = [(f"https://example.com/news/p{i}", "2026-12-03T10:00:00Z") for i in range(3)]
+    stored = {content_hash(url=loc, text="") for loc, _ in rows}
+
+    async def known(ids: list[str]) -> set[str]:
+        return stored & set(ids)
+
+    adapter = SitemapAdapter(
+        name="sitemap:example", family=Family.INDUSTRY, sitemap_url="https://example.com/sitemap.xml",
+        include=INCLUDE, known_ids=known,
+    )
+    httpx_mock.add_response(url="https://example.com/sitemap.xml", text=_urlset(*rows))
+    items, runs = await ingest_with_report(SINCE, adapters=[adapter])
+    assert items == []
+    assert (runs[0].status, runs[0].items_fetched, runs[0].items_new) == ("ok", 3, 0)
+    assert [r.url.path for r in httpx_mock.get_requests()] == ["/sitemap.xml"]  # no title fetched

@@ -45,6 +45,7 @@ from aidigest.generate.daily import generate_daily
 from aidigest.generate.importance import classify_day
 from aidigest.generate.weekly import generate_weekly
 from aidigest.ingest._health import Collector, SourceRun, collecting, note_error, status_for
+from aidigest.ingest.config import DISCUSSION_SOURCE, FULLTEXT_SOURCE, METRICS_SOURCE
 from aidigest.llm.factory import get_llm
 from aidigest.models import DailyDigest, DigestKind, Family, Item, Story, WeeklyDigest
 from aidigest.personalize.feedback import (
@@ -309,9 +310,9 @@ async def enrich_new_items(
     now = datetime.now(UTC)
 
     stages = (
-        ("fulltext", "full_text_ok", lambda: _enrich_full_text(repo, new_items, counts)),
+        (FULLTEXT_SOURCE, "full_text_ok", lambda: _enrich_full_text(repo, new_items, counts)),
         (
-            "discussion",
+            DISCUSSION_SOURCE,
             "discussions",
             lambda: _enrich_discussions(
                 repo, fetched if fetched is not None else new_items, now, counts
@@ -370,7 +371,7 @@ async def run_ingest(*, since: datetime | None = None) -> int:
             except Exception as exc:
                 logger.warning("recording engagement metrics failed: %s", exc)
                 note_error(exc)
-                runs.append(_pseudo_run("metrics", started, t0, 0, seen, raised=True))
+                runs.append(_pseudo_run(METRICS_SOURCE, started, t0, 0, seen, raised=True))
         new_items = [it for it in items if it.id not in known]
         enriched = await enrich_new_items(repo, new_items, fetched=items, runs=runs)
         await record_source_runs(repo, run_id, runs)

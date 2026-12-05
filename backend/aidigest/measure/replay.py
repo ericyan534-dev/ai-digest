@@ -26,7 +26,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from aidigest.db.repo import Repo
 from aidigest.llm.base import LLMClient
 from aidigest.measure import store
-from aidigest.measure.match import match_events
+from aidigest.measure.match import embed_candidates, match_events
 from aidigest.measure.metrics import DayResult, Summary
 from aidigest.measure.models import ConsensusEvent
 from aidigest.measure.views import Candidate, IssueView, PipelineView
@@ -50,6 +50,14 @@ def _day_start(d: date) -> datetime:
     return datetime.combine(d, time.min, tzinfo=UTC)
 
 
+def _inclusive_end(end: datetime, cap: datetime | None) -> datetime:
+    """``end``, or the last instant before the exclusive ``cap`` if that is earlier
+    (the views filter with inclusive bounds)."""
+    if cap is None:
+        return end
+    return min(end, cap - timedelta(microseconds=1))
+
+
 def _hit(hits: dict[int, set[str]], e: ConsensusEvent) -> bool:
     return e.id is not None and bool(hits.get(e.id))
 
@@ -69,12 +77,17 @@ async def evaluate(
     top_k: int = 3,
     errors: list[str] | None = None,
     concurrency: int = 6,
+    pool_until: datetime | None = None,
 ) -> list[DayResult]:
     """One ``DayResult`` per news date from ``since`` to ``until``.
 
     Match failures are appended to ``errors`` when given, and raise otherwise
-    (see ``match_events``). At most ``concurrency`` ``match_confirm`` calls are in
-    flight at once.
+    (see ``match_events``). At most ``concurrency`` model calls are in flight at
+    once. ``pool_until``, when given, is an exclusive cap on the creation time of
+    issues and on the time of pool and stage items, for an "as of" run.
+
+    Only candidates eligible for some event (by the time rule) are embedded, each
+    once, before any matching starts.
     """
     lookback = timedelta(days=lookback_days)
     consensus = await store.list_consensus(repo, since=since, until=until)
@@ -84,7 +97,7 @@ async def evaluate(
     issues = sorted(
         await view.issues(
             start=earliest - lookback,
-            end=_day_start(until + timedelta(days=ISSUE_HORIZON_DAYS)),
+            end=_inclusive_end(_day_start(until + timedelta(days=ISSUE_HORIZON_DAYS)), pool_until),
         ),
         key=lambda i: (i.created_at, i.issue_id),
     )
@@ -107,13 +120,20 @@ async def evaluate(
     if windows:
         lo = min(w.start for w in windows.values())
         hi = max(w.end for w in windows.values())
-        pool = await view.pool(start=lo, end=hi)
-        # Stage items are pool items: share the pool's objects so the embeddings
-        # are held once.
+        pool_hi = _inclusive_end(hi, pool_until)
+        pool = await view.pool(start=lo, end=pool_hi)
+        # Stage items are pool items: share the pool's embedding so it is held
+        # once, but keep the stage item's own time, which a view may date
+        # differently from the pool.
         pool_by_key = {c.key: c for c in pool}
         stages = {
-            name: [pool_by_key.get(c.key, c) for c in cands]
-            for name, cands in (await view.stages(start=lo, end=hi)).items()
+            name: [
+                pool_by_key[c.key].model_copy(update={"at": c.at})
+                if c.key in pool_by_key
+                else c
+                for c in cands
+            ]
+            for name, cands in (await view.stages(start=lo, end=pool_hi)).items()
         }
         in_stage = {name: {} for name in stages}
         memo: dict[str, list[float]] = {}  # embeddings made for candidates, by key
@@ -165,10 +185,20 @@ async def evaluate(
         for group in grouped.values():
             assert group[0].id is not None
             w = windows[group[0].id]
-            first.append((in_issue, group, [c for issue in w.issues for c in issue.ranked]))
+            first.append((
+                in_issue, group,
+                [c for issue in w.issues for c in issue.ranked if c.matchable],
+            ))
             first.append((in_pool, group, _within(pool, w)))
             for name, cands in stages.items():
                 second.append((in_stage[name], group, _within(cands, w)))
+        # Embed every candidate some event can match, once, before the jobs start:
+        # concurrent jobs sharing the memo would otherwise each embed the same
+        # stories. Candidates outside every window are never embedded.
+        await embed_candidates(
+            [c for _, _, cands in first + second for c in cands],
+            llm=llm, memo=memo, semaphore=limit,
+        )
         first_error = await run(first)
         second_error = await run(second)
         failure = first_error or second_error
@@ -223,12 +253,29 @@ def _flag(value: bool | None) -> str:
 
 
 def render_markdown(
-    view_name: str, days: list[DayResult], summary: Summary, *, top_k: int = 3
+    view_name: str,
+    days: list[DayResult],
+    summary: Summary,
+    *,
+    top_k: int = 3,
+    excluded_reference_posts: int | None = None,
+    mixed_reference_stories: int | None = None,
 ) -> str:
     """The report: summary table, funnel, one row per day, missed leads.
 
     ``top_k`` must be the value ``evaluate`` used; it only labels the lead rows.
+    ``excluded_reference_posts`` and ``mixed_reference_stories``, when known, are
+    the reference posts in the loaded pool range and the issue stories that mix a
+    reference post with other items.
     """
+    counts = []
+    if excluded_reference_posts is not None:
+        counts.append(f"{excluded_reference_posts} reference posts in the loaded pool range")
+    if mixed_reference_stories is not None:
+        counts.append(
+            f"{mixed_reference_stories} issue stories mixing a reference post with other items"
+        )
+    excluded = f" ({'; '.join(counts)})" if counts else ""
     top = f"Lead in top {top_k}"
     stage_names = list(summary.stage_recall)
     span = f"{days[0].news_date} to {days[-1].news_date}" if days else "no days"
@@ -238,6 +285,10 @@ def render_markdown(
         "",
         f"News dates {span}. Recall and coverage count consensus events reported by two "
         "or more curators; lead rates count each day's consensus lead.",
+        "",
+        "The reference newsletters' own posts (AINews issues in our feeds) are excluded "
+        f"from the candidates, so an event cannot match the post it came from{excluded}. "
+        "A story made only of such posts keeps its rank in its issue but is never matched.",
         "",
         "## Summary",
         "",

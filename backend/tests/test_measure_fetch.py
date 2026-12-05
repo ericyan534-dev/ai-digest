@@ -8,7 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 from aidigest.measure import fetch
-from aidigest.measure.fetch import ReferenceFetchError, backfill, fetch_issue_text, tldr_ai_url
+from aidigest.measure.fetch import (
+    ReferenceFetchError,
+    backfill,
+    fetch_issue_text,
+    is_reference_post,
+    tldr_ai_url,
+)
 from aidigest.measure.store import get_issue, list_issues
 from aidigest.models import Family, Item
 
@@ -107,3 +113,17 @@ async def test_backfill_stores_skips_and_counts_failures(repo, httpx_mock, sleep
 
     again = await backfill(repo, since=date(2026, 12, 3), until=date(2026, 12, 6))
     assert again["skipped_existing"] == 2
+
+
+@pytest.mark.parametrize(
+    ("source", "title", "expected"),
+    [
+        ("rss:latent-space", "[AINews] Big day", True),
+        ("rss:latent-space", "  [ainews] lower case", True),
+        ("rss:latent-space", "Latent Space podcast episode", False),
+        ("smol.ai", "anything at all", True),
+        ("hn", "[AINews] reposted on HN", False),
+    ],
+)
+def test_is_reference_post(source: str, title: str, expected: bool) -> None:
+    assert is_reference_post(source, title) is expected

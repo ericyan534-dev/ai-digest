@@ -246,8 +246,9 @@ async def test_embed_is_1536_normalized_and_requests_matryoshka() -> None:
     seen: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
         seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"embedding": {"values": [0.5] * 1536}})
+        return httpx.Response(200, json={"embeddings": [{"values": [0.5] * 1536}]})
 
     transport = httpx.MockTransport(handler)
     with patch("aidigest.llm.gemini.make_async_client", _patched_client_factory(transport)):
@@ -255,10 +256,117 @@ async def test_embed_is_1536_normalized_and_requests_matryoshka() -> None:
         vecs = await client.embed(["doc"], task_type="RETRIEVAL_DOCUMENT")
     assert len(vecs) == 1 and len(vecs[0]) == 1536
     assert math.isclose(math.sqrt(sum(x * x for x in vecs[0])), 1.0, rel_tol=1e-9)
+    assert str(seen["url"]).endswith(":batchEmbedContents")
     body = seen["body"]
     assert isinstance(body, dict)
-    assert body["outputDimensionality"] == 1536
-    assert body["taskType"] == "RETRIEVAL_DOCUMENT"
+    [req] = body["requests"]
+    assert req["model"] == f"models/{client.embed_model}"
+    assert req["content"] == {"parts": [{"text": "doc"}]}
+    assert req["outputDimensionality"] == 1536
+    assert req["taskType"] == "RETRIEVAL_DOCUMENT"
+
+
+def _batch_handler(sizes: list[int]):
+    """Answer batchEmbedContents with one vector per request, recording batch sizes;
+    vector i points along axis i so the order can be checked."""
+    counter = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sizes.append(len(body["requests"]))
+        out = []
+        for _ in body["requests"]:
+            vec = [0.0] * 1536
+            vec[counter["n"]] = 2.0
+            counter["n"] += 1
+            out.append({"values": vec})
+        return httpx.Response(200, json={"embeddings": out})
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_embed_sends_at_most_100_texts_per_request_in_order(
+    ledger: MemoryLedger,
+) -> None:
+    sizes: list[int] = []
+    transport = httpx.MockTransport(_batch_handler(sizes))
+    with patch("aidigest.llm.gemini.make_async_client", _patched_client_factory(transport)):
+        client = GeminiClient(settings=_settings())
+        vecs = await client.embed([f"text {i}" for i in range(250)])
+    assert sizes == [100, 100, 50]
+    assert [v.index(1.0) for v in vecs] == list(range(250))  # order kept, normalised
+    embed_calls = [c for c in ledger.calls if c.stage == "embed"]
+    assert len(embed_calls) == 3 and all(c.ok and c.prompt_tokens > 0 for c in embed_calls)
+    assert all(c.model == client.embed_model for c in embed_calls)
+
+
+@pytest.mark.asyncio
+async def test_embed_falls_back_to_one_request_per_text_on_404(ledger: MemoryLedger) -> None:
+    urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(request.url.path.rsplit(":", 1)[-1])
+        if request.url.path.endswith(":batchEmbedContents"):
+            return httpx.Response(404, json={"error": {"message": "not found"}})
+        return httpx.Response(200, json={"embedding": {"values": [0.5] * 1536}})
+
+    transport = httpx.MockTransport(handler)
+    with patch("aidigest.llm.gemini.make_async_client", _patched_client_factory(transport)):
+        client = GeminiClient(settings=_settings())
+        first = await client.embed(["a", "b"])
+        second = await client.embed(["c"])
+    assert len(first) == 2 and len(second) == 1
+    # the batch endpoint is tried once; after the 404 every text goes on its own
+    assert urls == ["batchEmbedContents", "embedContent", "embedContent", "embedContent"]
+    embed_calls = [c for c in ledger.calls if c.stage == "embed"]
+    assert [c.ok for c in embed_calls] == [False, True, True, True]
+    assert embed_calls[0].cost_usd == 0.0  # a failed request is not charged
+    assert all(c.cost_usd > 0 for c in embed_calls[1:])
+
+
+@pytest.mark.asyncio
+async def test_empty_vectors_in_a_batch_are_warned_about(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"embeddings": [{"values": [1.0] * 1536}, {"values": []}, {}]}
+        )
+
+    with patch(
+        "aidigest.llm.gemini.make_async_client",
+        _patched_client_factory(httpx.MockTransport(handler)),
+    ), caplog.at_level(logging.WARNING, logger="aidigest.llm"):
+        client = GeminiClient(settings=_settings())
+        vecs = await client.embed(["a", "b", "c"])
+    assert len(vecs) == 3 and not any(vecs[1]) and not any(vecs[2])
+    assert any("2 empty embedding(s) of 3" in r.message for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_embed_raises_on_other_errors_and_on_a_short_reply() -> None:
+    def server_error(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "bad request"}})
+
+    with patch(
+        "aidigest.llm.gemini.make_async_client",
+        _patched_client_factory(httpx.MockTransport(server_error)),
+    ):
+        client = GeminiClient(settings=_settings())
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.embed(["a"])
+
+    def short(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"embeddings": [{"values": [1.0]}]})
+
+    with patch(
+        "aidigest.llm.gemini.make_async_client",
+        _patched_client_factory(httpx.MockTransport(short)),
+    ):
+        client = GeminiClient(settings=_settings())
+        with pytest.raises(RuntimeError, match="1 embeddings for 2 texts"):
+            await client.embed(["a", "b"])
 
 
 @pytest.mark.asyncio

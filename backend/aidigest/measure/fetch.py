@@ -18,7 +18,25 @@ log = logging.getLogger(__name__)
 
 MIN_TEXT_CHARS = 500
 _TLDR_PUBLISH_HOUR_UTC = 11
-_AINEWS_SOURCES = ("rss:latent-space", "smol.ai")
+# Where AINews arrives in our own item pool: posts titled "[AINews] ..." on the
+# Latent Space feed, and (before September 2026) every item from smol.ai.
+AINEWS_FEED_SOURCE = "rss:latent-space"
+AINEWS_LEGACY_SOURCE = "smol.ai"
+AINEWS_TITLE_PREFIX = "[AINews]"
+_AINEWS_SOURCES = (AINEWS_FEED_SOURCE, AINEWS_LEGACY_SOURCE)
+
+
+def is_reference_post(source: str, title: str) -> bool:
+    """True for an item that is a reference newsletter's own post (an AINews issue).
+
+    Such items must never count as a pipeline candidate: a consensus event could
+    otherwise match the very post it was extracted from.
+    """
+    if source == AINEWS_LEGACY_SOURCE:
+        return True
+    return source == AINEWS_FEED_SOURCE and title.lstrip().lower().startswith(
+        AINEWS_TITLE_PREFIX.lower()
+    )
 
 
 class ReferenceFetchError(RuntimeError):

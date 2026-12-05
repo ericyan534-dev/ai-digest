@@ -40,6 +40,7 @@ class Collector:
     error: str | None = None
     http_status: int | None = None
     count: int = field(default=0)
+    known: int = field(default=0)  # entries seen that were already stored, so not returned
 
 
 _CURRENT: ContextVar[Collector | None] = ContextVar("source_run_collector", default=None)
@@ -63,6 +64,17 @@ def note_error(exc: BaseException | str, *, http_status: int | None = None) -> N
     collector.http_status = http_status
 
 
+def note_known(count: int) -> None:
+    """Record entries an adapter saw but left out because they are already stored.
+
+    They count as fetched in the run's record, so a source whose latest entries
+    are all known reads as healthy rather than empty.
+    """
+    collector = _CURRENT.get()
+    if collector is not None:
+        collector.known += count
+
+
 @contextmanager
 def collecting() -> Iterator[Collector]:
     """Scope in which :func:`note_error` records into the yielded collector."""
@@ -82,4 +94,4 @@ def status_for(*, items: int, errored: bool, raised: bool) -> Status:
     return "error" if errored else "empty"
 
 
-__all__ = ["Collector", "SourceRun", "Status", "collecting", "note_error", "status_for"]
+__all__ = ["Collector", "SourceRun", "Status", "collecting", "note_error", "note_known", "status_for"]

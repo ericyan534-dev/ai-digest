@@ -17,7 +17,16 @@ from datetime import UTC, datetime, timedelta
 from aidigest.db.repo import get_repo
 from aidigest.deliver.telegram_bot import send_message
 from aidigest.ingest._health import SourceRun
-from aidigest.obs.health import HISTORY, HealthAlert, daily_median, evaluate, should_send, split
+from aidigest.ingest.config import load_sources
+from aidigest.obs.health import (
+    HISTORY,
+    HealthAlert,
+    daily_median,
+    evaluate,
+    monitored_runs,
+    should_send,
+    split,
+)
 from aidigest.obs.health_store import recent_source_runs
 from scripts._common import setup_logging
 
@@ -28,22 +37,35 @@ def _pairs(alerts: list[HealthAlert]) -> list[list[str]]:
     return sorted([a.source, a.kind] for a in alerts)
 
 
-async def _main(hours: int, alert: bool) -> int:
-    now = datetime.now(UTC)
-    repo = await get_repo()
-    runs = await recent_source_runs(repo, since=now - HISTORY - timedelta(hours=24))
-
+def report_lines(runs: list[SourceRun], *, now: datetime, hours: int) -> list[str]:
+    """One line per monitored source: last status, recent items, daily median."""
     by_source: defaultdict[str, list[SourceRun]] = defaultdict(list)
-    for r in runs:
+    for r in monitored_runs(runs):
         by_source[r.source].append(r)
     cutoff = now - timedelta(hours=hours)
+    lines = []
     for source in sorted(by_source):
         history, _ = split(by_source[source], now=now)
         recent = [r for r in by_source[source] if r.started_at >= cutoff]
         last = by_source[source][-1]
         fetched = sum(r.items_fetched for r in recent)
         median = daily_median(history, now=now)
-        print(f"{source:<24} last={last.status:<7} items_{hours}h={fetched:<5} daily_median={median:g}")
+        lines.append(
+            f"{source:<24} last={last.status:<7} items_{hours}h={fetched:<5} daily_median={median:g}"
+        )
+    if by_source:
+        # An enabled source with no history at all is shown, not alerted on.
+        never = sorted(s.name for s in load_sources() if s.enabled and s.name not in by_source)
+        lines += [f"{name:<24} last=never run" for name in never]
+    return lines
+
+
+async def _main(hours: int, alert: bool) -> int:
+    now = datetime.now(UTC)
+    repo = await get_repo()
+    runs = await recent_source_runs(repo, since=now - HISTORY - timedelta(hours=24))
+    for line in report_lines(runs, now=now, hours=hours):
+        print(line)
 
     alerts: list[HealthAlert] = evaluate(runs, now=now)
     for a in alerts:

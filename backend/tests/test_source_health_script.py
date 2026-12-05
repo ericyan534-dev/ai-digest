@@ -94,3 +94,45 @@ async def test_failed_send_is_not_recorded_as_sent(wired: dict) -> None:
 async def test_without_alert_flag_critical_exits_two_and_sends_nothing(wired: dict) -> None:
     assert await script._main(24, False) == 2
     assert wired["sent"] == []
+
+
+def test_report_lists_only_monitored_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aidigest.ingest.config import SourceSpec
+    from aidigest.models import Family
+
+    specs = [SourceSpec(name="hn", kind="hn", family=Family.COMMUNITY)]
+    monkeypatch.setattr("aidigest.ingest.config.load_sources", lambda path=None: specs)
+    monkeypatch.setattr("scripts.source_health.load_sources", lambda path=None: specs)
+    now = datetime.now(UTC)
+
+    def run(source: str) -> SourceRun:
+        return SourceRun(
+            source=source, started_at=now - timedelta(hours=1), duration_ms=1, status="error",
+            http_status=None, error="boom", items_fetched=0,
+        )
+
+    lines = script.report_lines([run("hn"), run("openreview"), run("reddit"), run("discussion")],
+                                now=now, hours=24)
+    assert [line.split()[0] for line in lines] == ["discussion", "hn"]
+
+
+def test_report_shows_enabled_sources_with_no_history_as_never_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aidigest.ingest.config import SourceSpec
+    from aidigest.models import Family
+
+    specs = [
+        SourceSpec(name="hn", kind="hn", family=Family.COMMUNITY),
+        SourceSpec(name="rss:new", kind="rss", family=Family.INDUSTRY, params={"url": "u"}),
+        SourceSpec(name="off", kind="openreview", family=Family.ACADEMIA, enabled=False),
+    ]
+    monkeypatch.setattr("aidigest.ingest.config.load_sources", lambda path=None: specs)
+    monkeypatch.setattr("scripts.source_health.load_sources", lambda path=None: specs)
+    now = datetime.now(UTC)
+    run = SourceRun(source="hn", started_at=now - timedelta(hours=1), duration_ms=1, status="ok",
+                    http_status=None, error=None, items_fetched=3)
+    lines = script.report_lines([run], now=now, hours=24)
+    assert [line.split()[0] for line in lines] == ["hn", "rss:new"]
+    assert lines[1].endswith("last=never run")
+    assert script.report_lines([], now=now, hours=24) == []

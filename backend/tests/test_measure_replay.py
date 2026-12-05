@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -12,7 +13,7 @@ from aidigest.measure.metrics import summarize
 from aidigest.measure.models import ConsensusEvent
 from aidigest.measure.replay import evaluate, render_markdown
 from aidigest.measure.store import save_consensus
-from aidigest.measure.views import Candidate, IssueView, LegacyView
+from aidigest.measure.views import Candidate, IssueView, LegacyView, PublishedPoolView
 from aidigest.models import (
     DailyDigest,
     DigestSection,
@@ -50,12 +51,14 @@ class StubView:
     ) -> None:
         self._issues, self._pool, self._stages = issues, pool, stages or {}
         self.asked: list[tuple[datetime, datetime]] = []
+        self.pool_asked: list[tuple[datetime, datetime]] = []
 
     async def issues(self, *, start: datetime, end: datetime) -> list[IssueView]:
         self.asked.append((start, end))
         return [i for i in self._issues if start <= i.created_at <= end]
 
     async def pool(self, *, start: datetime, end: datetime) -> list[Candidate]:
+        self.pool_asked.append((start, end))
         return [c for c in self._pool if start <= c.at <= end]
 
     async def stages(self, *, start: datetime, end: datetime) -> dict[str, list[Candidate]]:
@@ -269,6 +272,85 @@ async def test_failed_match_without_an_error_list_raises(repo):
     assert errors and (thu.n_consensus, thu.issue_hits, thu.pool_hits) == (2, 0, 0)
 
 
+async def test_only_candidates_an_event_can_match_are_embedded(repo):
+    await _consensus(repo, "Startup raised money #emm", _at(THU, 20))
+    eligible = _c("p", "Startup funding #emm", _at(THU, 10))
+    late = [_c(f"late{i}", f"Backfilled item {i}", _at(SAT, 12)) for i in range(500)]
+    view = StubView(
+        [IssueView(issue_id="fri", created_at=_at(FRI, 15),
+                   ranked=[_c("s", "Friday story", _at(FRI, 15))])],
+        [eligible, *late],
+    )
+    llm = FakeLLM({"match_confirm": match_by_marker})
+    # the late items lie inside the pool's load range but after I* (Fri 15:00)
+    [thu] = await evaluate(view, repo, since=THU, until=THU, llm=llm,
+                           pool_until=_at(SAT, 23))
+    assert thu.pool_hits == 1
+    assert sorted(t for t, _ in llm.embedded) == ["Friday story\n", "Startup funding #emm\n"]
+    assert llm.embed_batches == [2]
+
+
+async def test_a_story_in_many_windows_is_embedded_once(repo):
+    # five days of events; every window's lookback spans several of the same issues
+    days = [THU + timedelta(days=n) for n in range(5)]
+    issues = []
+    for n, d in enumerate(days):
+        await _consensus(repo, f"Event of day {n} #d{n}x", _at(d, 20), lead=True)
+        nxt = d + timedelta(days=1)
+        issues.append(IssueView(issue_id=f"i{n}", created_at=_at(nxt, 15), ranked=[
+            _c(f"s{n}", f"Story {n} #d{n}x", _at(nxt, 15)),
+            _c("shared", "A story every issue carries", _at(nxt, 15)),
+        ]))
+    llm = FakeLLM({"match_confirm": match_by_marker}, delay=0.01)
+    result = await evaluate(StubView(issues, []), repo, since=days[0], until=days[-1], llm=llm)
+    assert [d.lead_hit for d in result] == [True] * 5
+    counts = Counter(t for t, _ in llm.embedded)
+    assert counts["A story every issue carries\n"] == 1
+    assert set(counts.values()) == {1}
+
+
+async def test_a_stage_item_keeps_its_own_time_when_it_is_also_in_the_pool(repo):
+    # The pool dates the item by publication (inside the first event's window), the
+    # stage by fetch (after that window's I*), as PublishedPoolView does. A second,
+    # later event stretches the load range so the late stage item is loaded at all.
+    await _consensus(repo, "Startup raised money #emm", _at(THU, 20))
+    await _consensus(repo, "Agency issued rule #pee", _at(SAT, 20))
+    sun = SAT + timedelta(days=1)
+    published = _c("p", "Startup funding #emm", _at(THU, 10))
+    fetched_late = published.model_copy(update={"at": _at(SAT, 12)})
+    view = StubView(
+        [
+            IssueView(issue_id="fri", created_at=_at(FRI, 15),
+                      ranked=[_c("s", "Friday story", _at(FRI, 15))]),
+            IssueView(issue_id="sun", created_at=_at(sun, 15),
+                      ranked=[_c("r", "Sunday story", _at(sun, 15))]),
+        ],
+        [published],
+        {"in_story": [fetched_late]},
+    )
+    llm = FakeLLM({"match_confirm": match_by_marker})
+    [thu, _, _] = await evaluate(view, repo, since=THU, until=SAT, llm=llm)
+    assert thu.pool_hits == 1
+    assert thu.stage_hits == {"in_story": 0}  # fetched after the window's I*
+
+
+async def test_pool_until_is_exclusive_and_also_caps_issues(repo):
+    await _consensus(repo, "Startup raised money #emm", _at(THU, 20))
+    cap = _at(FRI, 0)
+    view = StubView(
+        [IssueView(issue_id="fri", created_at=_at(FRI, 15),
+                   ranked=[_c("s", "Startup money #emm", _at(FRI, 15))])],
+        [_c("p", "Startup #emm", cap)],
+    )
+    llm = FakeLLM({"match_confirm": match_by_marker})
+    [thu] = await evaluate(view, repo, since=THU, until=THU, llm=llm, pool_until=cap)
+    # the only later issue was created after the cap, so as of the cap the event
+    # has no later issue yet
+    assert view.asked[0][1] == cap - timedelta(microseconds=1)
+    assert (thu.n_consensus, thu.pending) == (0, 1)
+    assert llm.calls["match_confirm"] == 0
+
+
 # --------------------------------------------------------------------------- #
 # LegacyView
 # --------------------------------------------------------------------------- #
@@ -398,3 +480,173 @@ async def test_a_pair_shared_by_pool_and_stage_is_asked_once(repo):
     shown = [p for p in llm.prompts["match_confirm"] if "Startup funding #emm" in p]
     assert len(shown) == 1  # the stage job found the pool's decision in the cache
     assert llm.calls["match_confirm"] == 2  # the issue call and the pool call
+
+
+async def test_published_pool_view_dates_items_by_publication(repo):
+    backfilled = _item(5, _at(SAT, 13)).model_copy(update={"published_at": _at(THU, 9)})
+    fresh = _item(6, _at(THU, 10))
+    await repo.upsert_items([backfilled, fresh])
+    await repo.upsert_stories([
+        Story(id="s-x", title="X", family=Family.INDUSTRY, item_ids=["item-5"]),
+    ])
+    legacy, published = LegacyView(repo), PublishedPoolView(repo)
+    assert published.name == "published_pool"
+    thu = {"start": _at(THU, 0), "end": _at(THU, 23)}
+    assert [c.key for c in await legacy.pool(**thu)] == ["item-6"]
+    got = await published.pool(**thu)
+    assert [(c.key, c.at) for c in got] == [("item-5", _at(THU, 9)), ("item-6", _at(THU, 10))]
+    # stages stay as in LegacyView (by fetch time)
+    assert await published.stages(**thu) == {"in_story": []}
+    sat = {"start": _at(SAT, 0), "end": _at(SAT, 23)}
+    assert [c.key for c in (await published.stages(**sat))["in_story"]] == ["item-5"]
+
+
+# --------------------------------------------------------------------------- #
+# Reference newsletters' own posts are never candidates
+# --------------------------------------------------------------------------- #
+
+
+def _post(n: int, source: str, title: str, fetched: datetime) -> Item:
+    return Item(
+        id=f"post-{n}", source=source, family=Family.COMMUNITY,
+        url=f"https://example.test/post/{n}", title=title, published_at=fetched,
+        fetched_at=fetched, raw_text=f"body {n}",
+    )
+
+
+async def _digest_on_friday(repo, stories: list[tuple[str, str]]) -> None:
+    await repo.save_daily(DailyDigest(
+        id="daily-2026-12-04", date="2026-12-04", tldr="t", overall_tier=ImportanceTier.NOTABLE,
+        sections=[DigestSection(family=Family.INDUSTRY, heading="Top",
+                                summaries=[_summary(sid, title) for sid, title in stories])],
+        story_ids=[sid for sid, _ in stories], created_at=_at(FRI, 15),
+    ))
+
+
+@pytest.mark.parametrize(
+    ("source", "title"),
+    [
+        ("rss:latent-space", "[AINews] Startup raised money #emm"),
+        ("rss:latent-space", "  [ainews] Startup raised money #emm"),
+        ("smol.ai", "Startup raised money #emm"),
+    ],
+)
+async def test_an_event_matching_only_a_reference_post_is_a_miss(repo, source, title):
+    await _consensus(repo, "Startup raised money #emm", _at(THU, 20), lead=True)
+    await repo.upsert_items([_post(1, source, title, _at(THU, 21))])
+    await repo.upsert_stories([
+        Story(id="s-ref", title="Ref", family=Family.INDUSTRY, item_ids=["post-1"]),
+    ])
+    await _digest_on_friday(repo, [("s-ref", "Startup raised money #emm")])
+    view = LegacyView(repo)
+    llm = FakeLLM({"match_confirm": match_by_marker})
+    [thu] = await evaluate(view, repo, since=THU, until=THU, llm=llm)
+    assert (thu.n_consensus, thu.pool_hits, thu.stage_hits, thu.issue_hits) == (
+        1, 0, {"in_story": 0}, 0
+    )
+    assert (thu.lead_in_pool, thu.lead_hit) == (False, False)
+    assert view.excluded_reference_posts == 1
+    assert "match_confirm" not in llm.calls  # nothing left to ask about
+
+
+async def test_a_story_with_a_reference_post_and_an_article_counts_through_the_article(repo):
+    await _consensus(repo, "Startup raised money #emm", _at(THU, 20), lead=True)
+    await repo.upsert_items([
+        _post(1, "rss:latent-space", "[AINews] Startup raised money", _at(THU, 21)),
+        _post(2, "hn", "Startup funding round #emm", _at(THU, 22)),
+    ])
+    await repo.upsert_stories([
+        Story(id="s-mix", title="Mix", family=Family.INDUSTRY, item_ids=["post-1", "post-2"]),
+    ])
+    await _digest_on_friday(repo, [("s-mix", "Startup raised money #emm")])
+    view = LegacyView(repo)
+    [issue] = await view.issues(start=_at(THU, 0), end=_at(FRI, 23))
+    [story] = issue.ranked
+    assert "Startup funding round #emm" in story.text and "[AINews]" not in story.text
+    llm = FakeLLM({"match_confirm": match_by_marker})
+    [thu] = await evaluate(view, repo, since=THU, until=THU, llm=llm)
+    assert (thu.pool_hits, thu.stage_hits, thu.issue_hits, thu.lead_hit) == (
+        1, {"in_story": 1}, 1, True
+    )
+    assert view.excluded_reference_posts == 1
+
+
+async def test_a_latent_space_post_without_the_prefix_is_an_ordinary_candidate(repo):
+    await _consensus(repo, "Startup raised money #emm", _at(THU, 20))
+    await repo.upsert_items([
+        _post(1, "rss:latent-space", "Podcast: the startup that raised money #emm", _at(THU, 21)),
+    ])
+    for view in (LegacyView(repo), PublishedPoolView(repo)):
+        pool = await view.pool(start=_at(THU, 0), end=_at(THU, 23))
+        assert [c.key for c in pool] == ["post-1"] and view.excluded_reference_posts == 0
+    await _digest_on_friday(repo, [("s-other", "Unrelated")])
+    llm = FakeLLM({"match_confirm": match_by_marker})
+    [thu] = await evaluate(LegacyView(repo), repo, since=THU, until=THU, llm=llm)
+    assert thu.pool_hits == 1
+
+
+async def test_published_pool_view_also_leaves_reference_posts_out(repo):
+    await repo.upsert_items([
+        _post(1, "rss:latent-space", "[AINews] Something", _at(SAT, 13)).model_copy(
+            update={"published_at": _at(THU, 9)}
+        ),
+    ])
+    view = PublishedPoolView(repo)
+    assert await view.pool(start=_at(THU, 0), end=_at(THU, 23)) == []
+    assert view.excluded_reference_posts == 1
+
+
+def test_report_header_states_the_exclusion():
+    md = render_markdown(
+        "legacy", [], summarize([]), excluded_reference_posts=42, mixed_reference_stories=3
+    )
+    assert "reference newsletters' own posts" in md
+    assert "(42 reference posts in the loaded pool range; 3 issue stories mixing" in md
+    assert "keeps its rank" in md
+
+
+async def test_a_reference_only_story_keeps_its_rank(repo):
+    # rank 1 is a story made only of an AINews post; the event's own story is at
+    # rank 4, so it is covered but is not in the top three
+    await _consensus(repo, "Startup raised money #emm", _at(THU, 20), lead=True)
+    await repo.upsert_items([
+        _post(1, "rss:latent-space", "[AINews] Busy day", _at(THU, 21)),
+        _post(2, "hn", "Lab ships a model", _at(THU, 21)),
+        _post(3, "hn", "Paper on agents", _at(THU, 21)),
+        _post(4, "hn", "Startup funding round #emm", _at(THU, 21)),
+    ])
+    await repo.upsert_stories([
+        Story(id=f"s{n}", title=f"S{n}", family=Family.INDUSTRY, item_ids=[f"post-{n}"])
+        for n in range(1, 5)
+    ])
+    await _digest_on_friday(repo, [
+        ("s1", "Busy day in AI"), ("s2", "Lab ships a model"),
+        ("s3", "Paper on agents"), ("s4", "Startup raised money #emm"),
+    ])
+    view = LegacyView(repo)
+    [issue] = await view.issues(start=_at(THU, 0), end=_at(FRI, 23))
+    assert [(c.key, c.matchable) for c in issue.ranked] == [
+        ("s1", False), ("s2", True), ("s3", True), ("s4", True)
+    ]
+    llm = FakeLLM({"match_confirm": match_by_marker})
+    [thu] = await evaluate(view, repo, since=THU, until=THU, llm=llm)
+    assert (thu.issue_hits, thu.lead_hit) == (1, False)
+    assert "Busy day in AI" not in "\n".join(llm.prompts["match_confirm"])
+    assert "Busy day in AI" not in {t.split("\n")[0] for t, _ in llm.embedded}
+
+
+async def test_mixed_reference_stories_are_counted(repo):
+    await repo.upsert_items([
+        _post(1, "rss:latent-space", "[AINews] Busy day", _at(THU, 21)),
+        _post(2, "hn", "Startup funding round", _at(THU, 21)),
+        _post(3, "rss:latent-space", "[AINews] Another day", _at(THU, 22)),
+    ])
+    await repo.upsert_stories([
+        Story(id="mixed", title="M", family=Family.INDUSTRY, item_ids=["post-1", "post-2"]),
+        Story(id="only", title="O", family=Family.INDUSTRY, item_ids=["post-3"]),
+        Story(id="plain", title="P", family=Family.INDUSTRY, item_ids=["post-2"]),
+    ])
+    await _digest_on_friday(repo, [("mixed", "Mixed"), ("only", "Only"), ("plain", "Plain")])
+    view = LegacyView(repo)
+    await view.issues(start=_at(THU, 0), end=_at(FRI, 23))
+    assert view.mixed_reference_stories == 1

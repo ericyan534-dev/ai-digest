@@ -4,10 +4,24 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from aidigest.ingest._health import SourceRun
 from aidigest.obs.health import HealthAlert, evaluate, should_send
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+
+
+class _EverySource:
+    def __contains__(self, name: object) -> bool:
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _monitor_every_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These rules are tested on made-up source names; which sources are monitored is
+    covered in test_source_health_scope.py."""
+    monkeypatch.setattr("aidigest.obs.health.monitored_sources", lambda: _EverySource())
 
 
 def run(source: str, hours_ago: float, fetched: int, status: str = "ok") -> SourceRun:

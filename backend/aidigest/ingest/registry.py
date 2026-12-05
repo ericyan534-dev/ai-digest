@@ -141,10 +141,12 @@ async def _run_one(adapter: Adapter, since: datetime) -> tuple[list[Item], Sourc
         source=adapter.name,
         started_at=started,
         duration_ms=int((time.monotonic() - t0) * 1000),
-        status=status_for(items=len(items), errored=collector.count > 0, raised=raised),
+        status=status_for(
+            items=len(items) + collector.known, errored=collector.count > 0, raised=raised
+        ),
         http_status=collector.http_status,
         error=collector.error,
-        items_fetched=len(items),
+        items_fetched=len(items) + collector.known,
     )
     return items, run
 

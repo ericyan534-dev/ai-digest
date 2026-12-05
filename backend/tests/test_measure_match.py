@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from datetime import UTC, date, datetime
 
 import pytest
 
-from aidigest.measure.match import MATCH_SCHEMA, MatchError, match_events, shortlist, tokens
+from aidigest.measure.match import (
+    MATCH_SCHEMA,
+    MatchError,
+    embed_candidates,
+    match_events,
+    shortlist,
+    tokens,
+)
 from aidigest.measure.models import ConsensusEvent
 from aidigest.measure.store import cached_matches, save_consensus, save_matches
 from aidigest.measure.views import Candidate
@@ -226,3 +234,31 @@ async def test_save_matches_accepts_rows_in_any_order(repo):
     assert await cached_matches(repo, [first.id, second.id], ["a", "b", "z"]) == {
         (first.id, "a"): True, (first.id, "b"): False, (second.id, "z"): True
     }
+
+
+class _FailingEmbedder(FakeLLM):
+    """Fails the embed call whose first text starts with ``bad``."""
+
+    def __init__(self) -> None:
+        super().__init__(delay=0.01)
+        self.finished: list[str] = []
+
+    async def embed(self, texts: list[str], *, task_type: str = "RETRIEVAL_DOCUMENT"):
+        await asyncio.sleep(0.01 if texts[0].startswith("bad") else 0.03)
+        if texts[0].startswith("bad"):
+            raise RuntimeError("HTTP 500")
+        self.finished.append(texts[0])
+        return [unit_basis_vector(0) for _ in texts]
+
+
+async def test_embed_candidates_lets_other_batches_finish_before_raising():
+    good = [_cand(f"g{i}", f"good {i}", None) for i in range(200)]
+    bad = [_cand(f"b{i}", f"bad {i}", None) for i in range(50)]
+    llm = _FailingEmbedder()
+    memo: dict[str, list[float]] = {}
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        await embed_candidates(
+            [*good, *bad], llm=llm, memo=memo, semaphore=asyncio.Semaphore(6)
+        )
+    assert llm.finished == ["good 0\n", "good 100\n"]  # both good batches completed
+    assert len(memo) == 200

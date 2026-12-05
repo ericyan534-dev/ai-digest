@@ -16,7 +16,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from aidigest.ingest._health import SourceRun
-from aidigest.ingest.config import critical_sources
+from aidigest.ingest.config import critical_sources, monitored_sources
 
 HISTORY = timedelta(days=14)
 WINDOW = timedelta(hours=24)
@@ -88,10 +88,16 @@ def should_send(
     return now - sent_at > ALERT_REPEAT
 
 
+def monitored_runs(runs: list[SourceRun]) -> list[SourceRun]:
+    """The runs of sources health covers (see ``monitored_sources``)."""
+    covered = monitored_sources()
+    return [r for r in runs if r.source in covered]
+
+
 def evaluate(runs: list[SourceRun], *, now: datetime) -> list[HealthAlert]:
-    """Apply the alert rules to every source in ``runs``; sorted by source."""
+    """Apply the alert rules to every monitored source in ``runs``; sorted by source."""
     by_source: dict[str, list[SourceRun]] = defaultdict(list)
-    for r in runs:
+    for r in monitored_runs(runs):
         by_source[r.source].append(r)
 
     critical_names = critical_sources()
@@ -123,4 +129,4 @@ def evaluate(runs: list[SourceRun], *, now: datetime) -> list[HealthAlert]:
     return alerts
 
 
-__all__ = ["HealthAlert", "daily_median", "evaluate", "should_send", "split"]
+__all__ = ["HealthAlert", "monitored_runs", "daily_median", "evaluate", "should_send", "split"]

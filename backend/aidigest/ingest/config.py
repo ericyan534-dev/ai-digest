@@ -114,10 +114,31 @@ def critical_sources() -> frozenset[str]:
     return frozenset(s.name for s in load_sources() if s.critical)
 
 
+# Health rows written by ingest itself for its enrichment stages; not in the sources file.
+FULLTEXT_SOURCE = "fulltext"
+DISCUSSION_SOURCE = "discussion"
+METRICS_SOURCE = "metrics"
+INTERNAL_SOURCES = frozenset({FULLTEXT_SOURCE, DISCUSSION_SOURCE, METRICS_SOURCE})
+
+
+def monitored_sources() -> frozenset[str]:
+    """Names health reporting covers: the sources enabled now, plus the internal rows.
+
+    A source that was disabled or removed keeps its old run history, which must
+    neither be listed nor raise alerts.
+    """
+    return frozenset(s.name for s in load_sources() if s.enabled) | INTERNAL_SOURCES
+
+
 __all__ = [
+    "DISCUSSION_SOURCE",
+    "FULLTEXT_SOURCE",
+    "INTERNAL_SOURCES",
+    "METRICS_SOURCE",
     "SourceConfigError",
     "SourceSpec",
     "critical_sources",
     "load_sources",
+    "monitored_sources",
     "source_by_name",
 ]

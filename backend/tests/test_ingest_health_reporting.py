@@ -154,3 +154,23 @@ async def test_metrics_failure_still_records_source_runs(repo, monkeypatch) -> N
     await run_ingest()
     rows = {r.source: r.status for r in await recent_source_runs(repo, since=EPOCH)}
     assert rows == {"rss:x": "ok", "metrics": "error"}
+
+
+async def test_entries_all_already_stored_is_ok_not_empty() -> None:
+    from aidigest.ingest._health import note_known
+
+    class _AllKnown:
+        name = "rss:known"
+        family = Family.INDUSTRY
+
+        async def fetch(self, since: datetime) -> list[Item]:
+            note_known(4)
+            return []
+
+    _, runs = await ingest_with_report(SINCE, adapters=[_AllKnown()])
+    assert (runs[0].status, runs[0].items_fetched) == ("ok", 4)
+
+
+async def test_a_quiet_source_with_nothing_at_all_is_still_empty() -> None:
+    _, runs = await ingest_with_report(SINCE, adapters=[_Fake("rss:quiet", 0)])
+    assert runs[0].status == "empty"

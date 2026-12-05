@@ -29,6 +29,8 @@ import time
 from datetime import UTC, datetime
 from typing import Any, cast
 
+import httpx
+
 from aidigest.config import Settings, get_settings
 from aidigest.eval.rubric import criteria_names
 from aidigest.ingest.base import make_async_client, with_retry
@@ -40,9 +42,11 @@ from aidigest.obs.langfuse import get_tracer
 
 logger = logging.getLogger("aidigest.llm")
 
-# Embeddings are batched one-request-per-text (embedContent is single-content);
-# generation is one request per prompt.
+# Embeddings go up to 100 texts per batchEmbedContents request (one embedContent
+# request per text if the batch endpoint is missing); generation is one request
+# per prompt.
 _EMBED_TASK_DEFAULT = "RETRIEVAL_DOCUMENT"
+_EMBED_BATCH = 100  # texts per batchEmbedContents request
 # Ceiling for the one doubled-limit retry after a truncated JSON response.
 _MAX_LIMIT = 65_536
 
@@ -125,6 +129,7 @@ class GeminiClient:
         self.model = self._settings.gemini_model
         self.embed_model = self._settings.gemini_embed_model
         self.embed_dim = self._settings.embed_dim
+        self._batch_embed_missing = False  # set when batchEmbedContents answers 404
         if not self._settings.gemini_api_key:
             raise RuntimeError(
                 "GEMINI_API_KEY is empty. Set it in .env or use AIDIGEST_LLM_MOCK=1."
@@ -308,20 +313,86 @@ class GeminiClient:
         *,
         task_type: str = _EMBED_TASK_DEFAULT,
     ) -> list[list[float]]:
-        """Embed each text via embedContent (1536-dim, L2-normalized)."""
+        """Embed texts (1536-dim, L2-normalized), up to 100 per batchEmbedContents
+        request. If the batch endpoint answers 404, fall back to one embedContent
+        request per text for the rest of this client's life."""
         vectors: list[list[float]] = []
-        for text in texts:
-            body = {
-                "model": f"models/{self.embed_model}",
-                "content": {"parts": [{"text": text}]},
-                "outputDimensionality": self.embed_dim,
-                "taskType": task_type,
-            }
-            url = f"{self._base_url}/models/{self.embed_model}:embedContent"
-            payload = await self._post(url, body)
-            raw = (payload.get("embedding") or {}).get("values") or []
-            vectors.append(_l2_normalize([float(v) for v in raw], dim=self.embed_dim))
+        for start in range(0, len(texts), _EMBED_BATCH):
+            chunk = texts[start : start + _EMBED_BATCH]
+            if not self._batch_embed_missing:
+                try:
+                    vectors += await self._embed_batch(chunk, task_type)
+                    continue
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code != 404:
+                        raise
+                    logger.warning(
+                        "batchEmbedContents not found for %s; embedding one text per request",
+                        self.embed_model,
+                    )
+                    self._batch_embed_missing = True
+            for text in chunk:
+                vectors.append(await self._embed_one(text, task_type))
         return vectors
+
+    async def _recorded_post(self, url: str, body: dict, texts: list[str]) -> dict:
+        """POST an embedding request and write one ledger entry for it. The
+        response carries no token counts, so input tokens are estimated as
+        characters / 4."""
+        tokens = max(1, sum(len(t) for t in texts) // 4)
+        call = LLMCall(
+            at=datetime.now(UTC),
+            stage="embed",
+            model=self.embed_model,
+            prompt_tokens=tokens,
+            cost_usd=cost_usd(
+                self.embed_model, prompt_tokens=tokens, output_tokens=0, thought_tokens=0
+            ),
+        )
+        started = time.monotonic()
+        try:
+            return await self._post(url, body)
+        except Exception:
+            call.ok = False
+            call.cost_usd = 0.0  # as for a failed generation call
+            raise
+        finally:
+            call.duration_ms = int((time.monotonic() - started) * 1000)
+            await _record(call)
+
+    def _embed_request(self, text: str, task_type: str) -> dict[str, Any]:
+        return {
+            "model": f"models/{self.embed_model}",
+            "content": {"parts": [{"text": text}]},
+            "outputDimensionality": self.embed_dim,
+            "taskType": task_type,
+        }
+
+    async def _embed_batch(self, texts: list[str], task_type: str) -> list[list[float]]:
+        url = f"{self._base_url}/models/{self.embed_model}:batchEmbedContents"
+        body = {"requests": [self._embed_request(t, task_type) for t in texts]}
+        payload = await self._recorded_post(url, body, texts)
+        embeddings = payload.get("embeddings") or []
+        if len(embeddings) != len(texts):
+            raise RuntimeError(
+                f"batchEmbedContents returned {len(embeddings)} embeddings for "
+                f"{len(texts)} texts"
+            )
+        values = [(e or {}).get("values") or [] for e in embeddings]
+        empty = sum(1 for v in values if not v)
+        if empty:
+            logger.warning(
+                "batchEmbedContents returned %d empty embedding(s) of %d; they become "
+                "zero vectors",
+                empty, len(values),
+            )
+        return [_l2_normalize([float(x) for x in v], dim=self.embed_dim) for v in values]
+
+    async def _embed_one(self, text: str, task_type: str) -> list[float]:
+        url = f"{self._base_url}/models/{self.embed_model}:embedContent"
+        payload = await self._recorded_post(url, self._embed_request(text, task_type), [text])
+        raw = (payload.get("embedding") or {}).get("values") or []
+        return _l2_normalize([float(v) for v in raw], dim=self.embed_dim)
 
     # ------------------------------------------------------------------- judge
     async def judge(
