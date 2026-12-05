@@ -56,12 +56,15 @@ def scored(
     *,
     checklist: Checklist | None = None,
     sig: Signals | None = None,
+    strength: float | None = None,
     **event_kw: object,
 ) -> ScoredEvent:
+    """A scored event; its strength is ``fused`` unless given."""
     return ScoredEvent(
         event=event(event_id, **event_kw),  # type: ignore[arg-type]
         signals=sig or signals(),
         fused=fused,
+        strength=fused if strength is None else strength,
         checklist=checklist,
     )
 

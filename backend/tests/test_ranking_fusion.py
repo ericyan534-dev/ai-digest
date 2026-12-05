@@ -8,7 +8,8 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from aidigest.events.models import Event
-from aidigest.ranking.fusion import fuse
+from aidigest.ranking import tuning
+from aidigest.ranking.fusion import fuse, strength
 from aidigest.ranking.models import Signals
 
 NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -92,3 +93,17 @@ def test_scores_are_descending_and_in_range() -> None:
     assert scores == sorted(scores, reverse=True)
     assert all(0.0 < s <= 1.0 for s in scores)
     assert scores[0] == pytest.approx(1.0)
+
+
+def test_strength_is_the_weighted_signal_mean_and_ignores_the_day_size() -> None:
+    assert strength(_sig(0.5)) == pytest.approx(0.5)
+    sig = _sig(0.0, breadth=1.0)
+    weights = tuning.FUSION_WEIGHTS
+    assert strength(sig) == pytest.approx(weights["breadth"] / sum(weights.values()))
+    small = fuse([(_event("a"), _sig(0.7)), (_event("b"), _sig(0.2))])
+    middle = [(_event(f"x{k}"), _sig(0.3 + k / 1000)) for k in range(50)]
+    large = fuse([(_event("a"), _sig(0.7)), *middle, (_event("b"), _sig(0.2))])
+    small_b = next(s for s in small if s.event.id == "b")
+    large_b = next(s for s in large if s.event.id == "b")
+    assert small_b.strength == large_b.strength == pytest.approx(0.2)
+    assert large_b.fused < small_b.fused

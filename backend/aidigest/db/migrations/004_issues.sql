@@ -22,6 +22,6 @@ CREATE INDEX IF NOT EXISTS idx_issue_events_event ON issue_events (event_id);
 
 CREATE TABLE IF NOT EXISTS day_scores (
     day       DATE PRIMARY KEY,
-    top_score REAL NOT NULL,
+    lead_strength REAL NOT NULL,
     tier      TEXT NOT NULL
 );

@@ -1,4 +1,4 @@
-"""The day's tier, judged against the history of past daily top scores."""
+"""The day's tier, judged against the strengths of past days' leads."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ Tier = Literal["breakthrough", "notable", "quiet"]
 def day_tier(
     top: ScoredEvent | None, *, history: list[float], quiet_votes: int, shuffles: int
 ) -> Tier:
-    """Rate the day by its top event.
+    """Rate the day by its top event's strength against past days' lead strengths.
 
     With too little history to trust a percentile, only the list-ranking vote
     can make a day quiet and nothing is a breakthrough. Otherwise a breakthrough
-    needs the top score near the best ever seen and a checklist showing a
+    needs the top strength near the best ever seen and a checklist showing a
     primary source, a new capability or number, and several independent
     outlets; a quiet day needs a low score and a majority quiet vote.
     """
@@ -27,7 +27,7 @@ def day_tier(
     voted_quiet = quiet_votes * 2 > shuffles
     if len(history) < tuning.TIER_MIN_HISTORY:
         return "quiet" if voted_quiet else "notable"
-    p = percentile(top.fused, history)
+    p = percentile(top.strength, history)
     check = top.checklist
     if (
         p >= tuning.TIER_BREAKTHROUGH_PERCENTILE

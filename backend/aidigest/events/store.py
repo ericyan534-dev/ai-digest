@@ -251,6 +251,14 @@ async def get_event(repo: Repo, event_id: str) -> Event | None:
     return _row_to_event(rows[0]) if rows else None
 
 
+async def get_events(repo: Repo, event_ids: list[str]) -> list[Event]:
+    """The events with these ids that exist, ordered by id."""
+    if not event_ids:
+        return []
+    rows = await _fetch(repo, "SELECT * FROM events WHERE id = ANY(%s) ORDER BY id", [event_ids])
+    return [_row_to_event(r) for r in rows]
+
+
 async def resolve_open_event(repo: Repo, event_id: str) -> Event:
     """The open event ``event_id`` now lives in, following ``merged_into``.
 

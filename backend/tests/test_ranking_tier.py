@@ -1,4 +1,4 @@
-"""The day's tier, judged against the history of daily top scores."""
+"""The day's tier, judged against the strengths of past days' leads."""
 
 from __future__ import annotations
 
@@ -7,14 +7,15 @@ from aidigest.ranking.models import Checklist, ScoredEvent
 from aidigest.ranking.tier import day_tier
 from tests.ranking_fakes import scored
 
-# One hundred evenly spaced past top scores: percentile(x) is the share at or below x.
+# One hundred evenly spaced past lead strengths: percentile(x) is the share at or below x.
 HISTORY = [i / 100 for i in range(100)]
 SHORT = HISTORY[: tuning.TIER_MIN_HISTORY - 1]
 STRONG = Checklist(primary_source=True, new_capability_or_number=True, independent_outlets=3)
 
 
-def _top(fused: float, checklist: Checklist | None = STRONG) -> ScoredEvent:
-    return scored("ev_top", fused, checklist=checklist)
+def _top(strength: float, checklist: Checklist | None = STRONG) -> ScoredEvent:
+    # Fused order is irrelevant to the tier; only strength counts.
+    return scored("ev_top", 0.5, strength=strength, checklist=checklist)
 
 
 def test_no_top_event_is_quiet() -> None:

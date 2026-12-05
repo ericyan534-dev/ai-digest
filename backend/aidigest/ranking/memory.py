@@ -24,10 +24,16 @@ class CarriedInfo(BaseModel):
     at: datetime
 
 
-async def last_cutoff(repo: Repo, kind: str = "daily") -> datetime | None:
-    """The latest ``window_end`` among issues of ``kind``, or None."""
+async def last_cutoff(
+    repo: Repo, kind: str = "daily", *, before: datetime | None = None
+) -> datetime | None:
+    """The latest ``window_end`` among issues of ``kind`` (ending before ``before``), or None."""
     async with repo.connection() as conn:
-        cur = await conn.execute("SELECT max(window_end) FROM issues WHERE kind = %s", (kind,))
+        cur = await conn.execute(
+            "SELECT max(window_end) FROM issues WHERE kind = %s "
+            "AND (%s::timestamptz IS NULL OR window_end < %s)",
+            (kind, before, before),
+        )
         row = await cur.fetchone()
     return cast("datetime | None", row[0]) if row else None
 
@@ -54,16 +60,24 @@ async def save_ranked_day(repo: Repo, issue_id: str, kind: str, day: RankedDay) 
         )
         await conn.execute("DELETE FROM issue_events WHERE issue_id = %s", (issue_id,))
         async with conn.cursor() as cur:
-            for slot in day.slots:
+            # An event can hold two slots (a paper among the top stories and in the
+            # papers section); the row kept is its first, best-ranked placement.
+            for slot in sorted(day.slots, key=lambda s: s.rank):
                 await cur.execute(
                     "INSERT INTO issue_events (issue_id, event_id, placement, rank) "
-                    "VALUES (%s, %s, %s, %s)",
+                    "VALUES (%s, %s, %s, %s) ON CONFLICT (issue_id, event_id) DO NOTHING",
                     (issue_id, slot.event_id, slot.placement, slot.rank),
                 )
 
 
-async def carried(repo: Repo, event_ids: list[str]) -> dict[str, CarriedInfo]:
-    """For each event an earlier issue carried, the most recent carry."""
+async def carried(
+    repo: Repo, event_ids: list[str], *, before: datetime | None = None
+) -> dict[str, CarriedInfo]:
+    """For each event an issue carried, the most recent carry.
+
+    With ``before``, only issues whose window ended at or before it count, so a
+    day being ranked again does not see its own earlier save.
+    """
     if not event_ids:
         return {}
     async with repo.connection() as conn:
@@ -72,15 +86,38 @@ async def carried(repo: Repo, event_ids: list[str]) -> dict[str, CarriedInfo]:
             SELECT DISTINCT ON (ie.event_id) ie.event_id, ie.issue_id, ie.placement, i.window_end
             FROM issue_events ie JOIN issues i ON i.id = ie.issue_id
             WHERE ie.event_id = ANY(%s)
+              AND (%s::timestamptz IS NULL OR i.window_end <= %s)
             ORDER BY ie.event_id, i.window_end DESC, i.id DESC
             """,
-            (event_ids,),
+            (event_ids, before, before),
         )
         rows = await cur.fetchall()
     return {
         r[0]: CarriedInfo(issue_id=r[1], placement=r[2], at=r[3])  # type: ignore[arg-type]
         for r in rows
     }
+
+
+async def placements(
+    repo: Repo, event_ids: list[str], *, before: datetime | None = None
+) -> dict[str, set[str]]:
+    """Every placement any issue gave each event (ending at or before ``before``)."""
+    if not event_ids:
+        return {}
+    async with repo.connection() as conn:
+        cur = await conn.execute(
+            """
+            SELECT DISTINCT ie.event_id, ie.placement
+            FROM issue_events ie JOIN issues i ON i.id = ie.issue_id
+            WHERE ie.event_id = ANY(%s) AND (%s::timestamptz IS NULL OR i.window_end <= %s)
+            """,
+            (event_ids, before, before),
+        )
+        rows = await cur.fetchall()
+    out: dict[str, set[str]] = {}
+    for event_id, placement in rows:
+        out.setdefault(str(event_id), set()).add(str(placement))
+    return out
 
 
 async def get_ranked_day(repo: Repo, issue_id: str) -> RankedDay | None:
@@ -93,23 +130,28 @@ async def get_ranked_day(repo: Repo, issue_id: str) -> RankedDay | None:
     return RankedDay.model_validate(row[0])
 
 
-async def daily_top_scores(repo: Repo, *, since: date) -> list[float]:
-    """Top scores recorded on or after ``since``, in date order."""
+async def daily_lead_strengths(
+    repo: Repo, *, since: date, before: date | None = None
+) -> list[float]:
+    """Lead strengths recorded on or after ``since`` (and before ``before``), in date order."""
     async with repo.connection() as conn:
         cur = await conn.execute(
-            "SELECT top_score FROM day_scores WHERE day >= %s ORDER BY day", (since,)
+            "SELECT lead_strength FROM day_scores WHERE day >= %s "
+            "AND (%s::date IS NULL OR day < %s) ORDER BY day",
+            (since, before, before),
         )
         rows = await cur.fetchall()
     return [float(r[0]) for r in rows]
 
 
-async def record_top_score(repo: Repo, day: date, score: float, tier: str) -> None:
-    """Record (or replace) the day's top score and tier."""
+async def record_lead_strength(repo: Repo, day: date, strength: float, tier: str) -> None:
+    """Record (or replace) the day's lead strength and tier."""
     async with repo.connection() as conn:
         await conn.execute(
             """
-            INSERT INTO day_scores (day, top_score, tier) VALUES (%s, %s, %s)
-            ON CONFLICT (day) DO UPDATE SET top_score=EXCLUDED.top_score, tier=EXCLUDED.tier
+            INSERT INTO day_scores (day, lead_strength, tier) VALUES (%s, %s, %s)
+            ON CONFLICT (day) DO UPDATE SET lead_strength=EXCLUDED.lead_strength,
+                tier=EXCLUDED.tier
             """,
-            (day, score, tier),
+            (day, strength, tier),
         )

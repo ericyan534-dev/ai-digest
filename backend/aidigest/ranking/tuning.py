@@ -82,3 +82,25 @@ MUTE_COSINE = 0.45
 
 # Fewer usable paper picks than this are topped up from the fused paper rank.
 PAPERS_MIN_PICKS = 5
+
+# Selection: how the ranked day is assembled.
+PAPER_AS_NEWS_BREADTH = 0.6  # a paper this widely covered also competes as news
+CHECKLIST_TOP = 60  # events, by fused score, that get a checklist
+TOP_STORIES = 5
+TOP_MIN_STRENGTH = 0.35  # a top story needs at least this signal strength
+BRIEF_COUNT = 12
+PULSE_COUNT = 3
+
+# An event whose primary item was published this long before the window start
+# cannot lead or be a top story (it may still be a brief).
+STALE_LEAD_HOURS = 72
+
+# Days of history: per-source engagement for percentiles, and the event
+# embeddings added to the window's for the corpus mean.
+REFERENCE_DAYS = 30
+
+# Days of recorded daily top scores the day's tier is judged against.
+TIER_HISTORY_DAYS = 180
+
+# Window used when no earlier daily issue exists.
+DEFAULT_WINDOW_HOURS = 36

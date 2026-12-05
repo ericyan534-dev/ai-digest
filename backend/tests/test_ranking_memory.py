@@ -114,10 +114,49 @@ async def test_carried_returns_most_recent_placement(repo: Repo) -> None:
 
 
 @pytest.mark.db
-async def test_daily_top_scores_in_date_order_from_since(repo: Repo) -> None:
-    await memory.record_top_score(repo, date(2026, 12, 3), 0.7, "notable")
-    await memory.record_top_score(repo, date(2026, 12, 1), 0.5, "quiet")
-    await memory.record_top_score(repo, date(2026, 11, 20), 0.9, "breakthrough")
-    await memory.record_top_score(repo, date(2026, 12, 3), 0.8, "breakthrough")
-    got = await memory.daily_top_scores(repo, since=date(2026, 12, 1))
+async def test_daily_lead_strengths_in_date_order_from_since(repo: Repo) -> None:
+    await memory.record_lead_strength(repo, date(2026, 12, 3), 0.7, "notable")
+    await memory.record_lead_strength(repo, date(2026, 12, 1), 0.5, "quiet")
+    await memory.record_lead_strength(repo, date(2026, 11, 20), 0.9, "breakthrough")
+    await memory.record_lead_strength(repo, date(2026, 12, 3), 0.8, "breakthrough")
+    got = await memory.daily_lead_strengths(repo, since=date(2026, 12, 1))
     assert got == pytest.approx([0.5, 0.8])
+
+
+@pytest.mark.db
+async def test_before_filters_ignore_later_issues_and_scores(repo: Repo) -> None:
+    a = await _seed_event(repo, 0)
+    early, late = NOW, NOW + timedelta(days=1)
+    await memory.save_ranked_day(
+        repo, "daily-early", "daily", _day(early, [Slot(event_id=a, placement="lead", rank=1)])
+    )
+    await memory.save_ranked_day(
+        repo, "daily-late", "daily", _day(late, [Slot(event_id=a, placement="brief", rank=1)])
+    )
+    assert (await memory.carried(repo, [a]))[a].issue_id == "daily-late"
+    assert (await memory.carried(repo, [a], before=early))[a].issue_id == "daily-early"
+    assert await memory.carried(repo, [a], before=early - timedelta(hours=1)) == {}
+    assert await memory.last_cutoff(repo) == late
+    assert await memory.last_cutoff(repo, before=late) == early
+    assert await memory.last_cutoff(repo, before=early) is None
+
+    await memory.record_lead_strength(repo, date(2026, 12, 1), 0.4, "notable")
+    await memory.record_lead_strength(repo, date(2026, 12, 2), 0.9, "notable")
+    assert await memory.daily_lead_strengths(repo, since=date(2026, 12, 1)) == [
+        pytest.approx(0.4), pytest.approx(0.9)
+    ]  # fmt: skip
+    assert await memory.daily_lead_strengths(
+        repo, since=date(2026, 12, 1), before=date(2026, 12, 2)
+    ) == [pytest.approx(0.4)]
+
+
+@pytest.mark.db
+async def test_an_event_in_two_slots_is_stored_once_at_its_best_rank(repo: Repo) -> None:
+    a = await _seed_event(repo, 0)
+    day = _day(
+        NOW,
+        [Slot(event_id=a, placement="paper", rank=2), Slot(event_id=a, placement="top", rank=1)],
+    )
+    await memory.save_ranked_day(repo, "daily-x", "daily", day)
+    assert await _issue_event_rows(repo, "daily-x") == [(a, "top", 1)]
+    assert await memory.get_ranked_day(repo, "daily-x") == day

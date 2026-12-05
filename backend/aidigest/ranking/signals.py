@@ -9,6 +9,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from aidigest.events.models import Event, ItemFacts, Role
 from aidigest.ingest.config import source_by_name
@@ -42,8 +43,13 @@ def configured_aggregator(source: str) -> bool:
 
 def engagement_value(item: Item) -> float | None:
     """The item's main count: upvotes, else hf_upvotes, else hf_likes, else None."""
+    return metrics_engagement(item.metrics)
+
+
+def metrics_engagement(metrics: dict[str, Any]) -> float | None:
+    """The main count in a metrics mapping, as ``engagement_value`` reads it."""
     for key in _ENGAGEMENT_KEYS:
-        value = item.metrics.get(key)
+        value = metrics.get(key)
         if value is not None:
             return float(value)
     return None

@@ -181,6 +181,7 @@ async def select_papers(
     mean: list[float] | None,
     attention: dict[str, float],
     code: Collection[str],
+    run_model: bool = True,
 ) -> PaperResult:
     """Pick the day's papers for the reader.
 
@@ -189,6 +190,9 @@ async def select_papers(
     ``attention`` maps an event id to its upvote percentile on paper sites
     (the event's own attention signal is used when absent); ``code`` holds the
     ids of papers with a linked repository (see ``has_code``).
+
+    Without ``run_model`` the top ``PAPERS_FALLBACK_PICKS`` of the fused paper
+    rank are returned with empty reasons and no model call.
 
     Fewer than ``PAPERS_MIN_PICKS`` usable picks are topped up from the fused
     paper rank, with empty reasons, to ``PAPERS_FALLBACK_PICKS``, and the result
@@ -222,6 +226,10 @@ async def select_papers(
     }
     relevant = sorted(papers, key=lambda s: (-personal[s.event.id], s.event.id))
     ranked = _paper_rank(relevant[: tuning.PAPERS_RELEVANT], personal, attention, code)
+    if not run_model:
+        return PaperResult(
+            picks=[PaperPick(s.event.id, "") for s in ranked[: tuning.PAPERS_FALLBACK_PICKS]]
+        )
     read = ranked[: tuning.PAPERS_READ]
     try:
         result = await _ask(read, abstracts, llm=llm, profile_text=interests.profile_text)

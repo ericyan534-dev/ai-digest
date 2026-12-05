@@ -54,6 +54,40 @@ async def save_discussion(
         )
 
 
+async def discussion_counts(
+    repo: Repo, item_ids: list[str], *, as_of: datetime | None = None
+) -> dict[str, int]:
+    """Comment counts of fetched discussions, for items that have one.
+
+    With ``as_of``, a discussion fetched after it is left out, so a past day
+    does not see comments that came later.
+    """
+    if not item_ids:
+        return {}
+    async with repo.connection() as conn:
+        cur = await conn.execute(
+            "SELECT item_id, n_comments FROM item_discussions WHERE item_id = ANY(%s) "
+            "AND (%s::timestamptz IS NULL OR fetched_at <= %s)",
+            (item_ids, as_of, as_of),
+        )
+        rows = await cur.fetchall()
+    return {str(r[0]): int(r[1]) for r in rows}
+
+
+async def metrics_as_of(repo: Repo, item_ids: list[str], as_of: datetime) -> dict[str, dict]:
+    """Each item's latest metrics snapshot taken at or before ``as_of``, for items that have one."""
+    if not item_ids:
+        return {}
+    async with repo.connection() as conn:
+        cur = await conn.execute(
+            "SELECT DISTINCT ON (item_id) item_id, metrics FROM item_metrics "
+            "WHERE item_id = ANY(%s) AND observed_at <= %s ORDER BY item_id, observed_at DESC",
+            (item_ids, as_of),
+        )
+        rows = await cur.fetchall()
+    return {str(r[0]): dict(r[1] or {}) for r in rows}
+
+
 async def record_metrics(repo: Repo, items: list[Item], *, observed_at: datetime) -> int:
     """Snapshot each item's metrics, skipping those unchanged since its latest snapshot.
 

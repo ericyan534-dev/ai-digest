@@ -1,7 +1,7 @@
 """Score a pipeline against the stored consensus events and write the report.
 
 Usage (from `backend/`):
-    python -m scripts.baseline_report --days 60 [--view legacy|published_pool]
+    python -m scripts.baseline_report --days 60 [--view legacy|published_pool|events|ranked]
         [--until YYYY-MM-DD]
 
 Writes docs/measurements/<until>-<view>.md and .json at the repository root.
@@ -22,19 +22,29 @@ from aidigest.devdb import require_local_db
 from aidigest.llm.factory import get_llm
 from aidigest.measure.metrics import summarize
 from aidigest.measure.replay import evaluate, render_markdown
-from aidigest.measure.views import LegacyView, PublishedPoolView
+from aidigest.measure.views import (
+    EventsView,
+    LegacyView,
+    PipelineView,
+    PublishedPoolView,
+    RankedView,
+)
 from scripts._common import setup_logging
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "docs" / "measurements"
-VIEWS = ("legacy", "published_pool")
+VIEWS = ("legacy", "published_pool", "events", "ranked")
 TOP_K = 3  # the lead counts as hit in the first TOP_K stories of an eligible issue
 
 
-def _view(name: str, repo: Repo) -> LegacyView:
+def _view(name: str, repo: Repo) -> PipelineView:
     if name == "legacy":
         return LegacyView(repo)
     if name == "published_pool":
         return PublishedPoolView(repo)
+    if name == "events":
+        return EventsView(repo)
+    if name == "ranked":
+        return RankedView(repo)
     raise ValueError(f"unknown view {name!r}")
 
 

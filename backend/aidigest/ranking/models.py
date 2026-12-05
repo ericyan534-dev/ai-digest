@@ -33,9 +33,17 @@ class Checklist(BaseModel):
 
 
 class ScoredEvent(BaseModel):
+    """An event with its signals.
+
+    ``fused`` is its rank-fusion score, which orders the day but depends on how
+    many events the day has. ``strength`` is the weighted mean of its signals,
+    comparable across days, and judges how strong the day is.
+    """
+
     event: Event
     signals: Signals
     fused: float
+    strength: float = 0.0
     checklist: Checklist | None = None
     personal: float = 0.0
 
