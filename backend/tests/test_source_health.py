@@ -127,3 +127,17 @@ def test_stale_needs_a_week_of_observation() -> None:
     assert evaluate(six_days, now=NOW) == []  # observed ~5.5 days
     eight_days = history("rss:x", per_day=[0] * 7) + window("rss:x", fetched=[0, 0, 0])
     assert [a.kind for a in evaluate(eight_days, now=NOW)] == ["stale"]
+
+
+def test_enrichment_pseudo_sources_do_not_alert_on_mostly_empty_runs() -> None:
+    runs: list[SourceRun] = []
+    for source in ("discussion", "fulltext"):
+        for day in range(14):
+            # Four runs a day, nearly all "empty"; a handful fetch something.
+            fetched = 2 if day in (2, 6, 11) else 0
+            for slot in range(4):
+                runs.append(
+                    run(source, 1 + 24 * day + 5 * slot, fetched if slot == 0 else 0,
+                        "ok" if fetched and slot == 0 else "empty")
+                )
+    assert evaluate(runs, now=NOW) == []

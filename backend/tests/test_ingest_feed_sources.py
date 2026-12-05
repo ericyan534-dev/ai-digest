@@ -1,4 +1,4 @@
-"""Tests for feed-based adapters: arXiv (Atom), RSS, smol.ai, HF papers.
+"""Tests for feed-based adapters: arXiv (Atom), RSS, HF papers.
 
 Network is mocked with pytest-httpx by returning canned Atom/RSS XML. Verifies
 entry parsing, the `since` date filter, category filtering (arXiv), metric
@@ -17,7 +17,6 @@ from pytest_httpx import HTTPXMock
 from aidigest.ingest.arxiv import ADAPTER as ARXIV
 from aidigest.ingest.hf_papers import ADAPTER as HF
 from aidigest.ingest.rss import RSSAdapter
-from aidigest.ingest.smolai import ADAPTER as SMOLAI
 from aidigest.models import Family
 
 SINCE = datetime(2020, 1, 1, tzinfo=UTC)
@@ -68,18 +67,6 @@ RSS_XML = """<?xml version="1.0"?>
     <link>https://www.anthropic.com/news/old</link>
     <description>stale</description>
     <pubDate>Mon, 01 Jan 1999 10:00:00 GMT</pubDate>
-  </item>
-</channel></rss>
-"""
-
-SMOLAI_RSS = """<?xml version="1.0"?>
-<rss version="2.0"><channel>
-  <title>AINews</title>
-  <item>
-    <title>[AINews] DeepSeek V4, new RL recipe</title>
-    <link>https://news.smol.ai/issues/26-06-20</link>
-    <description>&lt;p&gt;Today in AI...&lt;/p&gt;</description>
-    <pubDate>Sat, 20 Jun 2026 06:00:00 GMT</pubDate>
   </item>
 </channel></rss>
 """
@@ -138,7 +125,7 @@ async def test_arxiv_respects_since(httpx_mock: HTTPXMock) -> None:
 
 
 @retrying
-async def test_arxiv_network_failure(httpx_mock: HTTPXMock) -> None:
+async def test_arxiv_network_failure(httpx_mock: HTTPXMock, arxiv_pauses: list[int]) -> None:
     httpx_mock.add_exception(httpx.ConnectError("down"))
     assert await ARXIV.fetch(SINCE) == []
 
@@ -151,7 +138,7 @@ async def test_arxiv_network_failure(httpx_mock: HTTPXMock) -> None:
 async def test_rss_adapter_parses_recent_only(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(text=RSS_XML)
     adapter = RSSAdapter(
-        name="anthropic", url="https://x/feed", family=Family.INDUSTRY
+        name="rss:anthropic", url="https://x/feed", family=Family.INDUSTRY
     )
     assert adapter.name == "rss:anthropic"
     items = await adapter.fetch(SINCE)
@@ -171,33 +158,8 @@ async def test_rss_adapter_handles_failure(httpx_mock: HTTPXMock) -> None:
     assert await adapter.fetch(SINCE) == []
 
 
-def test_rss_name_not_double_prefixed() -> None:
-    a = RSSAdapter(name="rss:already", url="u", family=Family.META)
-    assert a.name == "rss:already"
-
-
-# --------------------------------------------------------------------------- #
-# smol.ai
-# --------------------------------------------------------------------------- #
-
-
-async def test_smolai_parses_issue(httpx_mock: HTTPXMock) -> None:
-    httpx_mock.add_response(text=SMOLAI_RSS)
-    items = await SMOLAI.fetch(SINCE)
-    assert items
-    it = items[0]
-    assert it.source == "smol.ai"
-    assert it.family == Family.META
-    assert "DeepSeek V4" in it.title
-    assert it.url.endswith("26-06-20")
-
-
-async def test_smolai_tries_fallback_feeds(httpx_mock: HTTPXMock) -> None:
-    # First feed empty, second feed has content.
-    httpx_mock.add_response(text="<rss><channel></channel></rss>")
-    httpx_mock.add_response(text=SMOLAI_RSS)
-    items = await SMOLAI.fetch(SINCE)
-    assert any("DeepSeek" in i.title for i in items)
+def test_rss_name_is_used_verbatim() -> None:
+    assert RSSAdapter(name="smol.ai", url="u", family=Family.META).name == "smol.ai"
 
 
 # --------------------------------------------------------------------------- #
@@ -272,21 +234,108 @@ async def test_hf_empty_json_does_not_fall_back_to_rss(httpx_mock: HTTPXMock) ->
     assert all("rss" not in str(r.url) for r in httpx_mock.get_requests())
 
 
+# --------------------------------------------------------------------------- #
+# arXiv paging
+# --------------------------------------------------------------------------- #
+
+
+def _arxiv_page(count: int, *, day: int) -> str:
+    entries = "".join(
+        f"""<entry><id>http://arxiv.org/abs/2606.{day:02d}{i:03d}v1</id>
+        <published>2026-06-{day:02d}T00:00:00Z</published><updated>2026-06-{day:02d}T00:00:00Z</updated>
+        <title>Paper {day}-{i}</title><summary>s</summary>
+        <link href="http://arxiv.org/abs/2606.{day:02d}{i:03d}v1" rel="alternate"/>
+        <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/></entry>"""
+        for i in range(count)
+    )
+    return f'<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>'
+
+
+@pytest.fixture
+def arxiv_pauses(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls: list[int] = []
+
+    async def _pause() -> None:
+        calls.append(1)
+
+    monkeypatch.setattr("aidigest.ingest.arxiv.pause", _pause)
+    return calls
+
+
+def test_arxiv_default_categories_exclude_vision_and_include_retrieval() -> None:
+    from aidigest.ingest.arxiv import CATEGORIES
+
+    assert CATEGORIES == ("cs.CL", "cs.LG", "cs.AI", "cs.MA", "cs.IR", "stat.ML")
+
+
 @retrying
-async def test_smolai_failure_then_success_is_not_an_error(httpx_mock: HTTPXMock) -> None:
-    from aidigest.ingest.registry import ingest_with_report
-    from aidigest.ingest.smolai import FEED_URLS
-
-    httpx_mock.add_exception(httpx.ConnectError("down"), url=FEED_URLS[0])
-    httpx_mock.add_response(url=FEED_URLS[1], text=SMOLAI_RSS)
-    items, runs = await ingest_with_report(SINCE, adapters=[SMOLAI])
-    assert items and runs[0].status == "ok" and runs[0].error is None
+async def test_arxiv_pages_until_a_page_reaches_back_past_since(
+    httpx_mock: HTTPXMock, arxiv_pauses: list[int]
+) -> None:
+    since = datetime(2026, 6, 15, tzinfo=UTC)
+    httpx_mock.add_response(text=_arxiv_page(200, day=20))  # all newer than since: keep paging
+    httpx_mock.add_response(text=_arxiv_page(200, day=16))  # still newer
+    httpx_mock.add_response(text=_arxiv_page(200, day=10))  # oldest entry is before since: stop
+    httpx_mock.add_response(text=_arxiv_page(200, day=5))  # must never be requested
+    items = await ARXIV.fetch(since)
+    assert len(httpx_mock.get_requests()) == 3
+    assert len(items) == 400
+    assert len(arxiv_pauses) == 2  # between requests, not before the first
 
 
 @retrying
-async def test_smolai_all_urls_failing_is_an_error(httpx_mock: HTTPXMock) -> None:
-    from aidigest.ingest.registry import ingest_with_report
+async def test_arxiv_stops_at_five_pages(httpx_mock: HTTPXMock, arxiv_pauses: list[int]) -> None:
+    httpx_mock.add_response(text=_arxiv_page(200, day=20))
+    await ARXIV.fetch(datetime(2026, 1, 1, tzinfo=UTC))
+    assert len(httpx_mock.get_requests()) == 5 and len(arxiv_pauses) == 4
+    starts = [r.url.params["start"] for r in httpx_mock.get_requests()]
+    assert starts == ["0", "200", "400", "600", "800"]
 
-    httpx_mock.add_exception(httpx.ConnectError("down"))
-    _, runs = await ingest_with_report(SINCE, adapters=[SMOLAI])
-    assert runs[0].status == "error"
+
+async def test_arxiv_short_page_ends_paging(httpx_mock: HTTPXMock, arxiv_pauses: list[int]) -> None:
+    httpx_mock.add_response(text=_arxiv_page(30, day=20))
+    await ARXIV.fetch(datetime(2026, 1, 1, tzinfo=UTC))
+    assert len(httpx_mock.get_requests()) == 1 and arxiv_pauses == []
+
+
+@retrying
+async def test_arxiv_later_page_failure_keeps_earlier_items(
+    httpx_mock: HTTPXMock, arxiv_pauses: list[int]
+) -> None:
+    from aidigest.ingest._health import collecting
+
+    httpx_mock.add_response(text=_arxiv_page(200, day=20))
+    httpx_mock.add_response(status_code=500)
+    with collecting() as seen:
+        items = await ARXIV.fetch(datetime(2026, 1, 1, tzinfo=UTC))
+    assert len(items) == 200 and seen.count >= 1
+
+
+@retrying
+async def test_arxiv_server_errors_are_retried_a_full_pause_apart(
+    httpx_mock: HTTPXMock, arxiv_pauses: list[int]
+) -> None:
+    from aidigest.ingest._health import collecting
+
+    httpx_mock.add_response(status_code=503)
+    with collecting() as seen:
+        assert await ARXIV.fetch(SINCE) == []
+    assert len(httpx_mock.get_requests()) == 3  # three attempts, not five
+    assert len(arxiv_pauses) == 2  # one full pause before each retry
+    assert seen.count >= 1 and seen.http_status == 503
+
+
+@retrying
+async def test_arxiv_rate_limit_is_not_retried_and_stops_paging(
+    httpx_mock: HTTPXMock, arxiv_pauses: list[int]
+) -> None:
+    from aidigest.ingest._health import collecting
+
+    httpx_mock.add_response(text=_arxiv_page(200, day=20))
+    httpx_mock.add_response(status_code=429)
+    with collecting() as seen:
+        items = await ARXIV.fetch(datetime(2026, 1, 1, tzinfo=UTC))
+    assert len(items) == 200
+    assert len(httpx_mock.get_requests()) == 2  # the 429 was asked once and left alone
+    assert arxiv_pauses == [1]  # only the pause between the two pages
+    assert seen.http_status == 429

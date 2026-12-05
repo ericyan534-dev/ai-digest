@@ -31,10 +31,18 @@ _RECENT_STORY_WINDOW = timedelta(hours=24)
 _RECENT_STORY_PAGES = 3
 _SHOW_HN_POINTS = 20
 _SHOW_HN_PAGES = 2
+_BACKFILL_POINTS = 50
+_BACKFILL_PAGES = 10
 
 
 async def _query(
-    client: Any, *, tags: str, since_ts: int, min_points: int, max_pages: int
+    client: Any,
+    *,
+    tags: str,
+    since_ts: int,
+    min_points: int,
+    max_pages: int,
+    until_ts: int | None = None,
 ) -> list[dict]:
     """Hits for one query, following Algolia's `page` until a page is short.
 
@@ -46,7 +54,8 @@ async def _query(
             "tags": tags,
             "hitsPerPage": _HITS_PER_PAGE,
             "page": page,
-            "numericFilters": f"created_at_i>{since_ts},points>={min_points}",
+            "numericFilters": f"created_at_i>{since_ts},points>={min_points}"
+            + (f",created_at_i<{until_ts}" if until_ts is not None else ""),
         }
 
         async def _do(params: dict[str, str | int] = params) -> list[dict]:
@@ -131,9 +140,12 @@ class HackerNewsAdapter:
             note_error(exc)
             return []
 
+        return self._to_items([*big, *recent, *show], since)
+
+    def _to_items(self, hits: list[dict], since: datetime) -> list[Item]:
         seen: set[str] = set()
         items: list[Item] = []
-        for hit in [*big, *recent, *show]:
+        for hit in hits:
             try:
                 oid = str(hit.get("objectID") or "")
                 if oid and oid in seen:
@@ -152,6 +164,21 @@ class HackerNewsAdapter:
                 log.warning("hn adapter skipped a bad hit: %s", exc)
                 note_error(exc)
         return items
+
+    async def fetch_range(self, start: datetime, end: datetime) -> list[Item]:
+        """AI-relevant stories with at least 50 points created in [start, end)."""
+        async with make_async_client() as client:
+            hits = await _query(
+                client,
+                tags="story",
+                since_ts=int(start.timestamp()) - 1,
+                until_ts=int(end.timestamp()),
+                min_points=_BACKFILL_POINTS,
+                max_pages=_BACKFILL_PAGES,
+            )
+        if len(hits) >= _BACKFILL_PAGES * _HITS_PER_PAGE:
+            note_error(f"hn range {start:%Y-%m-%d} truncated at {len(hits)} stories")
+        return self._to_items(hits, start)
 
 
 ADAPTER = HackerNewsAdapter()

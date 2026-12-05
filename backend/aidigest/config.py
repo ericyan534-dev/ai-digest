@@ -121,9 +121,9 @@ class Settings(BaseSettings):
     semantic_scholar_api_key: str = Field(default="", alias="S2_API_KEY")
     enrich_academia: bool = Field(default=True, alias="AIDIGEST_ENRICH_ACADEMIA")
 
-    # --- Web-reader fallback (Jina Reader) for thin RSS bodies ---
-    web_reader_enabled: bool = Field(default=True, alias="AIDIGEST_WEB_READER")
-    web_reader_min_chars: int = Field(default=280, alias="AIDIGEST_WEB_READER_MIN_CHARS")
+    # --- Enrichment of newly ingested items ---
+    full_text_per_run: int = Field(default=60, alias="AIDIGEST_FULL_TEXT_PER_RUN")
+    discussion_min_points: int = Field(default=100, alias="AIDIGEST_DISCUSSION_MIN_POINTS")
 
     # --- AI-relevance gate: hard-drop non-AI stories (HN front page is noisy) ---
     relevance_filter: bool = Field(default=True, alias="AIDIGEST_RELEVANCE_FILTER")

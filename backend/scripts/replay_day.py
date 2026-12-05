@@ -74,7 +74,7 @@ async def _hn_for_day(date: str, *, min_points: int = 40, limit: int = 60) -> li
 async def _current_structure(since: datetime) -> list[Item]:
     """A small current academia + industry sample so the digest has all sections."""
     from aidigest.ingest.arxiv import ADAPTER as ARXIV
-    from aidigest.ingest.feeds import FEEDS
+    from aidigest.ingest.config import load_sources
     from aidigest.ingest.hf_papers import ADAPTER as HF
     from aidigest.ingest.rss import RSSAdapter
 
@@ -84,10 +84,11 @@ async def _current_structure(since: datetime) -> list[Item]:
             out += (await adapter.fetch(since))[:14]
         except Exception as exc:  # noqa: BLE001
             print(f"# {adapter.name} failed: {exc}", file=sys.stderr)
-    for slug, url, fam in FEEDS:
-        if fam == Family.INDUSTRY:
+    for spec in load_sources():
+        if spec.kind == "rss" and spec.enabled and spec.family == Family.INDUSTRY:
             try:
-                out += (await RSSAdapter(name=slug, url=url, family=fam).fetch(since))[:5]
+                adapter = RSSAdapter(name=spec.name, url=spec.params["url"], family=spec.family)
+                out += (await adapter.fetch(since))[:5]
             except Exception:  # noqa: BLE001
                 pass
     return out

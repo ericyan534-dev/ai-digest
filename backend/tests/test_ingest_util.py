@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime
 
+import pytest
+
 from aidigest.ingest._feed import (
     entry_author,
     entry_dt,
@@ -67,3 +69,16 @@ def test_feed_entry_helpers() -> None:
     assert "body text" in entry_text(entry2)
     assert entry_dt({}) is None
     assert entry_author({}) is None
+
+
+def test_parse_dt_reads_a_feed_time_struct_as_utc_whatever_the_local_zone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    try:
+        parsed = parse_dt(time.struct_time((2026, 12, 2, 8, 0, 0, 2, 336, 0)))
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert parsed == datetime(2026, 12, 2, 8, 0, tzinfo=UTC)

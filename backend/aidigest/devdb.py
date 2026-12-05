@@ -13,7 +13,7 @@ from aidigest.config import get_settings
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
-class RemoteDatabaseRefused(RuntimeError):  # noqa: N818 - name fixed by the brief
+class RemoteDatabaseRefused(RuntimeError):  # noqa: N818 - the name deliberately does not end in "Error"
     """Raised when a non-local database is used without an explicit override."""
 
 

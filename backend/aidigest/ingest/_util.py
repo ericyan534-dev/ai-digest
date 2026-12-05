@@ -7,6 +7,7 @@ community sources. Kept separate so each adapter file stays tiny and focused.
 
 from __future__ import annotations
 
+import calendar
 import logging
 import re
 import time
@@ -103,7 +104,7 @@ def parse_dt(value: object) -> datetime | None:
         if isinstance(value, datetime):
             return _ensure_utc(value)
         if isinstance(value, time.struct_time):
-            return datetime.fromtimestamp(time.mktime(value), tz=UTC)
+            return datetime.fromtimestamp(calendar.timegm(value), tz=UTC)  # feedparser structs are UTC
         if isinstance(value, int | float):
             return datetime.fromtimestamp(float(value), tz=UTC)
         if isinstance(value, str) and value.strip():

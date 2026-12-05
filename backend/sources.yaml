@@ -1,0 +1,118 @@
+# Every source the digest reads, and the policy attached to each.
+# kind picks the adapter; the other fields are read by health alerts, the story
+# pool and the quoting rules. See aidigest/ingest/config.py.
+sources:
+  - {name: hn, kind: hn, family: community, critical: true, authority: 0.65}
+  - name: arxiv
+    kind: arxiv
+    family: academia
+    critical: true
+    authority: 0.85
+    params: {categories: [cs.CL, cs.LG, cs.AI, cs.MA, cs.IR, stat.ML]}
+  - {name: openreview, kind: openreview, family: academia, enabled: false, authority: 0.9}
+  - {name: hf_papers, kind: hf_papers, family: academia, authority: 0.8}
+  - name: smol.ai
+    kind: rss
+    family: meta
+    aggregator: true
+    params: {url: https://news.smol.ai/rss.xml}
+  - name: rss:openai
+    kind: rss
+    family: industry
+    params: {url: https://openai.com/news/rss.xml}
+  - name: rss:deepmind
+    kind: rss
+    family: industry
+    params: {url: https://deepmind.google/blog/rss.xml}
+  - name: rss:google-ai
+    kind: rss
+    family: industry
+    params: {url: https://blog.google/technology/ai/rss/}
+  - name: rss:mistral
+    kind: rss
+    family: industry
+    params: {url: https://mistral.ai/rss.xml}
+  - name: rss:qwen
+    kind: rss
+    family: industry
+    params: {url: https://qwenlm.github.io/blog/index.xml}
+  - name: rss:huggingface
+    kind: rss
+    family: industry
+    params: {url: https://huggingface.co/blog/feed.xml}
+  - name: rss:nvidia-ai
+    kind: rss
+    family: industry
+    params: {url: https://blogs.nvidia.com/blog/category/deep-learning/feed/}
+  - name: rss:together
+    kind: rss
+    family: industry
+    params: {url: https://www.together.ai/blog/rss.xml}
+  - name: rss:techcrunch-ai
+    kind: rss
+    family: industry
+    params: {url: https://techcrunch.com/category/artificial-intelligence/feed/}
+  - name: rss:venturebeat-ai
+    kind: rss
+    family: industry
+    params: {url: https://venturebeat.com/category/ai/feed/}
+  - name: rss:theverge-ai
+    kind: rss
+    family: industry
+    params: {url: https://www.theverge.com/rss/ai-artificial-intelligence/index.xml}
+  - name: rss:latent-space
+    kind: rss
+    family: meta
+    params: {url: https://www.latent.space/feed}
+  - name: rss:import-ai
+    kind: rss
+    family: meta
+    params: {url: https://importai.substack.com/feed}
+  - name: rss:interconnects
+    kind: rss
+    family: meta
+    params: {url: https://www.interconnects.ai/feed}
+  - name: sitemap:anthropic
+    kind: sitemap
+    family: industry
+    params:
+      url: https://www.anthropic.com/sitemap.xml
+      include: '^https://www\.anthropic\.com/(news|research|engineering)/[^/]+$'
+  - name: rss:simonwillison
+    kind: rss
+    family: meta
+    params: {url: "https://simonwillison.net/atom/everything/"}
+  - name: rss:techmeme
+    kind: rss
+    family: meta
+    aggregator: true
+    params: {url: "https://www.techmeme.com/feed.xml"}
+  - name: github:releases
+    kind: github_releases
+    family: industry
+    params:
+      repos:
+        - ggml-org/llama.cpp
+        - vllm-project/vllm
+        - huggingface/transformers
+        - ollama/ollama
+        - langchain-ai/langgraph
+        - openai/openai-agents-python
+        - anthropics/claude-code
+        - pytorch/pytorch
+  - name: hf:trending-models
+    kind: hf_trending
+    family: industry
+    params: {kind: model, limit: 30}
+  - name: lobsters:ai
+    kind: lobsters
+    family: community
+    params: {tags: [ai, ml]}
+  - name: reddit:archive
+    kind: arctic_shift
+    family: community
+    enabled: false
+    public: false
+    terms: "unlicensed third-party archive; private use only"
+    params:
+      subreddits: [LocalLLaMA, MachineLearning, singularity, OpenAI, ClaudeAI]

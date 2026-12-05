@@ -100,7 +100,11 @@ async def test_run_ingest_records_runs_and_raises_on_critical_failure(repo, monk
     async def _get_repo():  # type: ignore[no-untyped-def]
         return repo
 
+    async def _no_enrichment(repo, new_items, **kwargs):  # type: ignore[no-untyped-def]
+        return {}
+
     monkeypatch.setattr("aidigest.flows.pipeline.get_repo", _get_repo)
+    monkeypatch.setattr("aidigest.flows.pipeline.enrich_new_items", _no_enrichment)
     with pytest.raises(CriticalSourceError):
         await run_ingest()
     rows = await recent_source_runs(repo, since=EPOCH)
@@ -108,3 +112,45 @@ async def test_run_ingest_records_runs_and_raises_on_critical_failure(repo, monk
         "hn": ("error", 0, 0),
         "rss:x": ("ok", 2, 1),
     }
+
+
+@pytest.mark.db
+async def test_enrichment_failure_still_records_source_runs(repo, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    adapters = [_Fake("hn", exc=RuntimeError("down")), _Fake("rss:x", 2)]
+    monkeypatch.setattr("aidigest.ingest.registry.all_adapters", lambda: adapters)
+
+    async def _get_repo():  # type: ignore[no-untyped-def]
+        return repo
+
+    async def _database_hiccup(repo, ids):  # type: ignore[no-untyped-def]
+        raise ConnectionError("pool timeout")
+
+    monkeypatch.setattr("aidigest.flows.pipeline.get_repo", _get_repo)
+    monkeypatch.setattr("aidigest.ingest.enrich_store.items_needing_full_text", _database_hiccup)
+    with pytest.raises(CriticalSourceError):  # the critical-source check still runs
+        await run_ingest()
+    rows = {r.source: r for r in await recent_source_runs(repo, since=EPOCH)}
+    assert (rows["hn"].status, rows["rss:x"].status) == ("error", "ok")
+    assert rows["fulltext"].status == "error" and "pool timeout" in (rows["fulltext"].error or "")
+    assert rows["discussion"].status == "empty"
+
+
+@pytest.mark.db
+async def test_metrics_failure_still_records_source_runs(repo, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr("aidigest.ingest.registry.all_adapters", lambda: [_Fake("rss:x", 1)])
+
+    async def _get_repo():  # type: ignore[no-untyped-def]
+        return repo
+
+    async def _boom(repo, items, *, observed_at):  # type: ignore[no-untyped-def]
+        raise ConnectionError("pool timeout")
+
+    async def _no_enrichment(repo, new_items, **kwargs):  # type: ignore[no-untyped-def]
+        return {}
+
+    monkeypatch.setattr("aidigest.flows.pipeline.get_repo", _get_repo)
+    monkeypatch.setattr("aidigest.ingest.enrich_store.record_metrics", _boom)
+    monkeypatch.setattr("aidigest.flows.pipeline.enrich_new_items", _no_enrichment)
+    await run_ingest()
+    rows = {r.source: r.status for r in await recent_source_runs(repo, since=EPOCH)}
+    assert rows == {"rss:x": "ok", "metrics": "error"}

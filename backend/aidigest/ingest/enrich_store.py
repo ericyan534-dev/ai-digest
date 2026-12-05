@@ -1,0 +1,119 @@
+"""Storage for what enrichment learns about stored items: full text, discussion, metrics."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from psycopg.types.json import Jsonb
+
+from aidigest.ingest.fulltext import FullText
+from aidigest.ingest.identity import with_identity
+from aidigest.models import Item
+
+if TYPE_CHECKING:
+    from aidigest.db.repo import Repo
+
+
+async def save_full_text(repo: Repo, item_id: str, ft: FullText) -> None:
+    """Store the fetch outcome; on success also store the text and refresh the item's keys."""
+    async with repo.connection() as conn:
+        if ft.status == "ok":
+            await conn.execute(
+                "UPDATE items SET full_text = %s, full_text_status = 'ok' WHERE id = %s",
+                (ft.text, item_id),
+            )
+        else:
+            await conn.execute(
+                "UPDATE items SET full_text_status = %s WHERE id = %s", (ft.status, item_id)
+            )
+    if ft.status != "ok":
+        return
+    [item] = await repo.get_items_by_ids([item_id])
+    refreshed = with_identity(item)
+    async with repo.connection() as conn:
+        await conn.execute(
+            "UPDATE items SET identity_keys = %s, links = %s WHERE id = %s",
+            (refreshed.identity_keys, refreshed.links, item_id),
+        )
+
+
+async def save_discussion(
+    repo: Repo, item_id: str, n_comments: int, comments: list[dict[str, Any]]
+) -> None:
+    async with repo.connection() as conn:
+        await conn.execute(
+            """
+            INSERT INTO item_discussions (item_id, fetched_at, n_comments, comments)
+            VALUES (%s, now(), %s, %s)
+            ON CONFLICT (item_id) DO UPDATE SET
+                fetched_at = now(), n_comments = EXCLUDED.n_comments,
+                comments = EXCLUDED.comments
+            """,
+            (item_id, n_comments, Jsonb(comments)),
+        )
+
+
+async def record_metrics(repo: Repo, items: list[Item], *, observed_at: datetime) -> int:
+    """Snapshot each item's metrics, skipping those unchanged since its latest snapshot.
+
+    Returns the number of snapshots written.
+    """
+    written = 0
+    async with repo.connection() as conn:
+        for it in items:
+            if not it.metrics:
+                continue
+            cur = await conn.execute(
+                """
+                INSERT INTO item_metrics (item_id, observed_at, metrics)
+                SELECT %(id)s, %(at)s, %(metrics)s
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM (
+                        SELECT metrics FROM item_metrics WHERE item_id = %(id)s
+                        ORDER BY observed_at DESC LIMIT 1
+                    ) latest WHERE latest.metrics = %(metrics)s
+                )
+                ON CONFLICT (item_id, observed_at) DO UPDATE SET metrics = EXCLUDED.metrics
+                """,
+                {"id": it.id, "at": observed_at, "metrics": Jsonb(it.metrics)},
+            )
+            written += cur.rowcount
+    return written
+
+
+async def items_needing_full_text(repo: Repo, ids: list[str]) -> list[Item]:
+    """The stored items among `ids` whose full text has not been tried."""
+    if not ids:
+        return []
+    items = await repo.get_items_by_ids(ids)
+    async with repo.connection() as conn:
+        cur = await conn.execute(
+            "SELECT id FROM items WHERE id = ANY(%s) AND full_text_status IS NULL", (ids,)
+        )
+        untried = {r[0] for r in await cur.fetchall()}
+    return [it for it in items if it.id in untried]
+
+
+async def ids_needing_discussion(
+    repo: Repo, ids: list[str], *, now: datetime, max_age: timedelta
+) -> set[str]:
+    """The ids among `ids` with no stored discussion, or one older than `max_age`."""
+    if not ids:
+        return set()
+    async with repo.connection() as conn:
+        cur = await conn.execute(
+            "SELECT item_id FROM item_discussions WHERE item_id = ANY(%s) AND fetched_at >= %s",
+            (ids, now - max_age),
+        )
+        fresh = {r[0] for r in await cur.fetchall()}
+    return set(ids) - fresh
+
+
+__all__ = [
+    "ids_needing_discussion",
+    "items_needing_full_text",
+    "record_metrics",
+    "save_discussion",
+    "save_full_text",
+]

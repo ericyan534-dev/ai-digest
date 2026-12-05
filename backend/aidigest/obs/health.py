@@ -16,8 +16,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from aidigest.ingest._health import SourceRun
-
-CRITICAL_SOURCES: frozenset[str] = frozenset({"hn", "arxiv"})
+from aidigest.ingest.config import critical_sources
 
 HISTORY = timedelta(days=14)
 WINDOW = timedelta(hours=24)
@@ -95,12 +94,13 @@ def evaluate(runs: list[SourceRun], *, now: datetime) -> list[HealthAlert]:
     for r in runs:
         by_source[r.source].append(r)
 
+    critical_names = critical_sources()
     alerts: list[HealthAlert] = []
     for source in sorted(by_source):
         history, window = split(by_source[source], now=now)
         if not window:
             continue
-        critical = source in CRITICAL_SOURCES
+        critical = source in critical_names
         median = daily_median(history, now=now)
         total = sum(r.items_fetched for r in window)
         failing = len(window) >= _FAILING_MIN_RUNS and all(r.status == "error" for r in window)
@@ -123,4 +123,4 @@ def evaluate(runs: list[SourceRun], *, now: datetime) -> list[HealthAlert]:
     return alerts
 
 
-__all__ = ["CRITICAL_SOURCES", "HealthAlert", "daily_median", "evaluate", "should_send", "split"]
+__all__ = ["HealthAlert", "daily_median", "evaluate", "should_send", "split"]

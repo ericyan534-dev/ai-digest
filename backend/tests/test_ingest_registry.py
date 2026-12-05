@@ -18,14 +18,12 @@ def since() -> datetime:
 
 def test_all_adapters_conform_to_protocol() -> None:
     adapters = registry.all_adapters()
-    assert len(adapters) >= 13  # 6 core + 7 RSS feeds (verified-live URLs only)
+    assert len(adapters) == 24  # openreview and the reddit archive are disabled
     names = {a.name for a in adapters}
     # core adapters present
     for expected in {
         "hn",
-        "reddit",
         "arxiv",
-        "openreview",
         "hf_papers",
         "smol.ai",
     }:

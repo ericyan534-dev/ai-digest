@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from aidigest.ingest._feed import (
@@ -21,12 +21,15 @@ from aidigest.ingest._feed import (
     iter_recent_entries,
 )
 from aidigest.ingest._health import note_error
+from aidigest.ingest._http import get_json
 from aidigest.ingest._util import after, log, parse_dt
-from aidigest.ingest.base import fetch_text
+from aidigest.ingest.base import fetch_text, make_async_client
 from aidigest.models import Family, Item
 
 # The dependable structured source.
-API_URL = "https://huggingface.co/api/daily_papers?limit=100"
+_DAY_LIMIT = 100
+DAILY_API = "https://huggingface.co/api/daily_papers"
+API_URL = f"{DAILY_API}?limit=100"
 # RSS fallbacks (often broken; tried only when the JSON API call fails).
 FEED_URLS: tuple[str, ...] = (
     "https://huggingface.co/papers/rss",
@@ -146,6 +149,40 @@ class HFPapersAdapter:
                 log.warning("hf_papers skipped a bad entry: %s", exc)
                 note_error(exc)
         return items
+
+    async def fetch_range(self, start: datetime, end: datetime) -> list[Item]:
+        """Each day's featured papers, for the days in [start, end)."""
+        items: list[Item] = []
+        async with make_async_client() as client:
+            day = start.date()
+            while datetime.combine(day, datetime.min.time(), tzinfo=start.tzinfo) < end:
+                items.extend(await self._day(client, day.isoformat()))
+                day += timedelta(days=1)
+        return items
+
+    async def _day(self, client: Any, day: str) -> list[Item]:
+        try:
+            data = await get_json(f"{DAILY_API}?date={day}&limit={_DAY_LIMIT}", client=client)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("hf_papers %s failed: %s", day, exc)
+            note_error(exc)
+            return []
+        if not isinstance(data, list):
+            if data is not None:
+                note_error(f"hf_papers {day}: non-list payload")
+            return []
+        if len(data) >= _DAY_LIMIT:
+            note_error(f"hf_papers {day}: may be truncated at {_DAY_LIMIT} papers")
+        out: list[Item] = []
+        for entry in data:
+            try:
+                item = _paper_to_item(entry) if isinstance(entry, dict) else None
+                if item is not None:
+                    out.append(item)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("hf_papers skipped a bad entry: %s", exc)
+                note_error(exc)
+        return out
 
     async def _fetch_rss(self, since: datetime) -> list[Item]:
         parsed = await fetch_first_feed(FEED_URLS, label="hf_papers")

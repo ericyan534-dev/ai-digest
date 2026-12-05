@@ -16,11 +16,16 @@ network when AIDIGEST_LLM_MOCK=1.
 
 from __future__ import annotations
 
+import asyncio
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import cast
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
+
+import httpx
 
 from aidigest.config import get_settings
 from aidigest.db.repo import Repo, get_repo
@@ -39,6 +44,7 @@ from aidigest.flows._timing import logger, step
 from aidigest.generate.daily import generate_daily
 from aidigest.generate.importance import classify_day
 from aidigest.generate.weekly import generate_weekly
+from aidigest.ingest._health import Collector, SourceRun, collecting, note_error, status_for
 from aidigest.llm.factory import get_llm
 from aidigest.models import DailyDigest, DigestKind, Family, Item, Story, WeeklyDigest
 from aidigest.personalize.feedback import (
@@ -199,6 +205,134 @@ class CriticalSourceError(RuntimeError):
     """A critical source (hn, arxiv) failed its ingest run outright."""
 
 
+_FULL_TEXT_CONCURRENCY = 6
+_FULL_TEXT_PER_HOST = 2
+_DISCUSSION_CONCURRENCY = 4
+_DISCUSSION_MAX_AGE = timedelta(hours=6)
+
+
+def _pseudo_run(
+    source: str, started: datetime, t0: float, ok: int, seen: Collector, *, raised: bool = False
+) -> SourceRun:
+    """The source-health record for an enrichment stage, judged like an adapter run."""
+    return SourceRun(
+        source=source,
+        started_at=started,
+        duration_ms=int((time.monotonic() - t0) * 1000),
+        status=status_for(items=ok, errored=seen.count > 0, raised=raised),
+        http_status=seen.http_status,
+        error=seen.error,
+        items_fetched=ok,
+    )
+
+
+async def _enrich_full_text(
+    repo: Repo, new_items: list[Item], counts: dict[str, int]
+) -> None:
+    from aidigest.ingest.base import make_async_client
+    from aidigest.ingest.enrich_store import items_needing_full_text, save_full_text
+    from aidigest.ingest.fulltext import FullText, fetch_full_text, wants_full_text
+
+    stored = await items_needing_full_text(repo, [it.id for it in new_items])
+    wanted = sorted(
+        (it for it in stored if wants_full_text(it)), key=engagement_score, reverse=True
+    )[: get_settings().full_text_per_run]
+    overall = asyncio.Semaphore(_FULL_TEXT_CONCURRENCY)
+    per_host: dict[str, asyncio.Semaphore] = {}
+
+    async def one(client: httpx.AsyncClient, item: Item) -> None:
+        host = (urlsplit(item.url or "").hostname or "").removeprefix("www.")
+        gate = per_host.setdefault(host, asyncio.Semaphore(_FULL_TEXT_PER_HOST))
+        async with gate, overall:  # the per-host slot first, so a queued host holds no global slot
+            ft = await fetch_full_text(item.url or "", client=client)
+        try:
+            await save_full_text(repo, item.id, ft)
+        except Exception as exc:
+            logger.warning("could not store full text for %s: %s", item.id, exc)
+            note_error(exc)
+            ft = FullText("failed")
+        counts[f"full_text_{ft.status}"] += 1
+
+    async with make_async_client() as client:
+        await asyncio.gather(*(one(client, it) for it in wanted))
+
+
+async def _enrich_discussions(
+    repo: Repo, items: list[Item], now: datetime, counts: dict[str, int]
+) -> None:
+    from aidigest.ingest.base import make_async_client
+    from aidigest.ingest.discussion import fetch_hn_discussion
+    from aidigest.ingest.enrich_store import ids_needing_discussion, save_discussion
+
+    min_points = get_settings().discussion_min_points
+    popular = [
+        it
+        for it in items
+        if it.source == "hn"
+        and it.raw.get("hn_id")
+        and float(it.metrics.get("upvotes") or it.metrics.get("score") or 0) >= min_points
+    ]
+    stale = await ids_needing_discussion(
+        repo, [it.id for it in popular], now=now, max_age=_DISCUSSION_MAX_AGE
+    )
+    gate = asyncio.Semaphore(_DISCUSSION_CONCURRENCY)
+
+    async def one(client: httpx.AsyncClient, item: Item) -> None:
+        async with gate:
+            try:
+                total, comments = await fetch_hn_discussion(str(item.raw["hn_id"]), client=client)
+                await save_discussion(repo, item.id, total, comments)
+            except Exception as exc:
+                logger.warning("discussion failed for %s: %s", item.id, exc)
+                note_error(exc)
+                return
+        counts["discussions"] += 1
+
+    async with make_async_client() as client:
+        await asyncio.gather(*(one(client, it) for it in popular if it.id in stale))
+
+
+async def enrich_new_items(
+    repo: Repo,
+    new_items: list[Item],
+    *,
+    fetched: list[Item] | None = None,
+    runs: list[SourceRun] | None = None,
+) -> dict[str, int]:
+    """Fetch article text for new items and discussion for popular Hacker News ones.
+
+    `fetched` is every item of the run (discussion is refreshed for old ones too);
+    it defaults to `new_items`. When `runs` is given, one source-health record each
+    for `fulltext` and `discussion` is appended to it.
+    """
+    counts = {"full_text_ok": 0, "full_text_skipped": 0, "full_text_failed": 0, "discussions": 0}
+    now = datetime.now(UTC)
+
+    stages = (
+        ("fulltext", "full_text_ok", lambda: _enrich_full_text(repo, new_items, counts)),
+        (
+            "discussion",
+            "discussions",
+            lambda: _enrich_discussions(
+                repo, fetched if fetched is not None else new_items, now, counts
+            ),
+        ),
+    )
+    for source, ok_key, stage in stages:
+        started, t0, raised = datetime.now(UTC), time.monotonic(), False
+        with collecting() as seen:
+            try:
+                await stage()
+            except Exception as exc:
+                # A failed stage must not lose the run's source-health records.
+                logger.warning("enrichment stage %s failed: %s", source, exc)
+                note_error(exc)
+                raised = True
+        if runs is not None:
+            runs.append(_pseudo_run(source, started, t0, counts[ok_key], seen, raised=raised))
+    return counts
+
+
 async def run_ingest(*, since: datetime | None = None) -> int:
     """Ingest from all adapters -> upsert items -> record per-source runs.
 
@@ -206,8 +340,10 @@ async def run_ingest(*, since: datetime | None = None) -> int:
     stored) when a critical source's run ended in status `error`.
     """
     # Local imports avoid importing every adapter (and feedparser) for digest-only runs.
+    from aidigest.ingest.config import critical_sources
+    from aidigest.ingest.enrich_store import record_metrics
+    from aidigest.ingest.identity import with_identity
     from aidigest.ingest.registry import ingest_with_report
-    from aidigest.obs.health import CRITICAL_SOURCES
     from aidigest.obs.health_store import existing_item_ids, record_source_runs
 
     # Fetch the WIDER academia window so research papers land in the DB even on a
@@ -218,6 +354,7 @@ async def run_ingest(*, since: datetime | None = None) -> int:
     run_id = uuid.uuid4().hex
     async with step("ingest") as s:
         items, runs = await ingest_with_report(since)
+        items = [with_identity(it) for it in items]
         known = await existing_item_ids(repo, [it.id for it in items])
         new_by_source: dict[str, int] = {}
         for it in items:
@@ -226,9 +363,19 @@ async def run_ingest(*, since: datetime | None = None) -> int:
         for r in runs:
             r.items_new = new_by_source.get(r.source, 0)
         written = await repo.upsert_items(items)
+        started, t0 = datetime.now(UTC), time.monotonic()
+        with collecting() as seen:
+            try:
+                await record_metrics(repo, items, observed_at=started)
+            except Exception as exc:
+                logger.warning("recording engagement metrics failed: %s", exc)
+                note_error(exc)
+                runs.append(_pseudo_run("metrics", started, t0, 0, seen, raised=True))
+        new_items = [it for it in items if it.id not in known]
+        enriched = await enrich_new_items(repo, new_items, fetched=items, runs=runs)
         await record_source_runs(repo, run_id, runs)
-        s.set(fetched=len(items), written=written, since=since.isoformat())
-    broken = sorted(r.source for r in runs if r.status == "error" and r.source in CRITICAL_SOURCES)
+        s.set(fetched=len(items), written=written, since=since.isoformat(), **enriched)
+    broken = sorted(r.source for r in runs if r.status == "error" and r.source in critical_sources())
     if broken:
         raise CriticalSourceError(f"critical source(s) failed: {', '.join(broken)}")
     return written

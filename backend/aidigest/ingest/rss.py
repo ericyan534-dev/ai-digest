@@ -1,10 +1,10 @@
 """Generic RSS/Atom adapter (lab blogs + top newsletters).
 
-One `RSSAdapter` instance per feed; the registry builds many from `FEEDS`. Lab
-blogs (OpenAI/Anthropic/DeepMind/Mistral/Qwen) are `Family.INDUSTRY`; curator
-newsletters (Latent Space/Import AI/Interconnects/The Batch) are `Family.META`.
+One `RSSAdapter` instance per `kind: rss` entry in the sources file. Lab blogs
+are `Family.INDUSTRY`; curator newsletters are `Family.META`.
 
-`name` is `"rss:<slug>"`. Robust to missing dates/fields and network errors.
+`name` is the entry's name, used verbatim as the item source. Robust to missing
+dates/fields and network errors.
 """
 
 from __future__ import annotations
@@ -18,16 +18,15 @@ from aidigest.ingest._feed import (
     iter_recent_entries,
 )
 from aidigest.ingest._health import note_error
-from aidigest.ingest._reader import fetch_readable
 from aidigest.ingest._util import log
 from aidigest.models import Family, Item
 
 
 class RSSAdapter:
-    """Adapter over a single RSS/Atom feed (parameterized; see registry FEEDS)."""
+    """Adapter over a single RSS/Atom feed."""
 
     def __init__(self, *, name: str, url: str, family: Family) -> None:
-        self.name = name if name.startswith("rss:") else f"rss:{name}"
+        self.name = name
         self.url = url
         self.family = family
 
@@ -48,10 +47,6 @@ class RSSAdapter:
                     continue
                 url = entry.get("link") or None
                 body = entry_text(entry)
-                # Lab-blog RSS often carries only a lead sentence; fetch the full
-                # readable page when the body is too thin (no-op offline/mock).
-                if self.family == Family.INDUSTRY:
-                    body = await fetch_readable(url, body)
                 items.append(
                     Item.create(
                         source=self.name,
@@ -71,7 +66,7 @@ class RSSAdapter:
 
 
 # A single default instance so the module satisfies the "export ADAPTER" rule.
-# Real fan-out over many feeds happens in the registry via FEEDS.
+# Real fan-out over many feeds happens in the registry, from the sources file.
 ADAPTER = RSSAdapter(
     name="rss:default",
     url="https://news.smol.ai/rss.xml",

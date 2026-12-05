@@ -36,13 +36,13 @@ class SourceRun(BaseModel):
 
 
 @dataclass
-class _Collector:
+class Collector:
     error: str | None = None
     http_status: int | None = None
     count: int = field(default=0)
 
 
-_CURRENT: ContextVar[_Collector | None] = ContextVar("source_run_collector", default=None)
+_CURRENT: ContextVar[Collector | None] = ContextVar("source_run_collector", default=None)
 
 
 def note_error(exc: BaseException | str, *, http_status: int | None = None) -> None:
@@ -64,9 +64,9 @@ def note_error(exc: BaseException | str, *, http_status: int | None = None) -> N
 
 
 @contextmanager
-def collecting() -> Iterator[_Collector]:
+def collecting() -> Iterator[Collector]:
     """Scope in which :func:`note_error` records into the yielded collector."""
-    collector = _Collector()
+    collector = Collector()
     token = _CURRENT.set(collector)
     try:
         yield collector
@@ -82,4 +82,4 @@ def status_for(*, items: int, errored: bool, raised: bool) -> Status:
     return "error" if errored else "empty"
 
 
-__all__ = ["SourceRun", "Status", "collecting", "note_error", "status_for"]
+__all__ = ["Collector", "SourceRun", "Status", "collecting", "note_error", "status_for"]

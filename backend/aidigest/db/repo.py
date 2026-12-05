@@ -215,17 +215,28 @@ class Repo:
             return 0
         sql = """
             INSERT INTO items (id, source, family, url, title, author, published_at,
-                               fetched_at, raw_text, embedding, metrics, raw)
+                               fetched_at, raw_text, embedding, metrics, raw,
+                               full_text, identity_keys, links)
             VALUES (%(id)s, %(source)s, %(family)s, %(url)s, %(title)s, %(author)s,
                     %(published_at)s, %(fetched_at)s, %(raw_text)s, %(embedding)s,
-                    %(metrics)s, %(raw)s)
+                    %(metrics)s, %(raw)s, %(full_text)s, %(identity_keys)s, %(links)s)
             ON CONFLICT (id) DO UPDATE SET
                 source=EXCLUDED.source, family=EXCLUDED.family, url=EXCLUDED.url,
                 title=EXCLUDED.title, author=EXCLUDED.author,
                 published_at=EXCLUDED.published_at, fetched_at=EXCLUDED.fetched_at,
                 raw_text=EXCLUDED.raw_text,
                 embedding=COALESCE(EXCLUDED.embedding, items.embedding),
-                metrics=EXCLUDED.metrics, raw=EXCLUDED.raw
+                metrics=EXCLUDED.metrics, raw=EXCLUDED.raw,
+                full_text=COALESCE(EXCLUDED.full_text, items.full_text),
+                -- Keys and links accumulate: those learned from stored article text
+                -- must survive a re-ingest of the bare feed item, and a newly learned
+                -- one must not be dropped. Stored first, de-duplicated, order kept.
+                identity_keys=ARRAY(
+                    SELECT t.x FROM unnest(items.identity_keys || EXCLUDED.identity_keys)
+                        WITH ORDINALITY AS t(x, n) GROUP BY t.x ORDER BY min(t.n)),
+                links=ARRAY(
+                    SELECT t.x FROM unnest(items.links || EXCLUDED.links)
+                        WITH ORDINALITY AS t(x, n) GROUP BY t.x ORDER BY min(t.n))
         """
         async with self._require_pool().connection() as conn:
             async with conn.cursor() as cur:

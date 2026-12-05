@@ -150,6 +150,9 @@ class Item(BaseModel):
     embedding: list[float] | None = None  # filled in processing (len == EMBED_DIM)
     metrics: dict = Field(default_factory=dict)  # upvotes, comments, citations, hf_upvotes
     raw: dict = Field(default_factory=dict)  # source-specific payload, never lost
+    full_text: str = ""  # the readable article body, when fetched (raw_text is the feed snippet)
+    identity_keys: list[str] = Field(default_factory=list)  # see ingest/identity.py
+    links: list[str] = Field(default_factory=list)  # canonical URLs the text links to
 
     @classmethod
     def create(

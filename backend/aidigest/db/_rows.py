@@ -39,6 +39,9 @@ def item_to_params(item: Item) -> dict[str, Any]:
         "embedding": item.embedding,
         "metrics": item.metrics,
         "raw": item.raw,
+        "full_text": item.full_text or None,
+        "identity_keys": item.identity_keys,
+        "links": item.links,
     }
 
 
@@ -58,6 +61,9 @@ def row_to_item(row: dict[str, Any]) -> Item:
         embedding=list(embedding) if embedding is not None else None,
         metrics=row.get("metrics") or {},
         raw=row.get("raw") or {},
+        full_text=row.get("full_text") or "",
+        identity_keys=list(row.get("identity_keys") or []),
+        links=list(row.get("links") or []),
     )
 
 

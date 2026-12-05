@@ -58,6 +58,12 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> FakeRepo:
     async def _skip_recording(repo: object, run_id: str, runs: list[SourceRun]) -> None:
         return None
 
+    async def _no_metrics(repo: object, items: list[Item], *, observed_at: datetime) -> int:
+        return 0
+
+    async def _no_enrichment(repo: object, new_items: list[Item], **kwargs: object) -> dict[str, int]:
+        return {}
+
     monkeypatch.setattr(pipeline, "get_repo", _get_repo)
     # run_ingest also records source runs through repo.connection(), which the
     # in-memory FakeRepo does not have; that path is covered against real Postgres
@@ -65,6 +71,8 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> FakeRepo:
     monkeypatch.setattr("aidigest.ingest.registry.ingest_with_report", _ingest_with_report)
     monkeypatch.setattr("aidigest.obs.health_store.existing_item_ids", _no_known_ids)
     monkeypatch.setattr("aidigest.obs.health_store.record_source_runs", _skip_recording)
+    monkeypatch.setattr("aidigest.ingest.enrich_store.record_metrics", _no_metrics)
+    monkeypatch.setattr(pipeline, "enrich_new_items", _no_enrichment)
     return repo
 
 

@@ -11,16 +11,16 @@ import math
 import re
 from datetime import UTC, datetime
 
+from aidigest.ingest.config import source_by_name
 from aidigest.models import Family, Item
 
 # --------------------------------------------------------------------------- #
 # Aggregator source detection
 # --------------------------------------------------------------------------- #
 
-# Sources that are meta-aggregators: items are ingested for completeness but must
-# NOT enter the story pool (they fake-corroborate every story they link, inflating
-# mention_count and distorting the quiet-day gate).
-_AGGREGATOR_SOURCES: frozenset[str] = frozenset({"smol.ai"})
+# Sources marked `aggregator` in the sources file are meta-aggregators: items are
+# ingested for completeness but must NOT enter the story pool (they fake-corroborate
+# every story they link, inflating mention_count and distorting the quiet-day gate).
 
 # URLs matching the Latent Space AINews mirror pattern.
 # e.g. https://www.latent.space/p/ainews-2026-06-21
@@ -32,11 +32,12 @@ _AGGREGATOR_URL_RE: re.Pattern[str] = re.compile(
 def is_aggregator_item(item: Item) -> bool:
     """True when an item comes from a known meta-aggregator source or URL.
 
-    Items from smol.ai or Latent Space AINews mirror URLs are always excluded from
+    Items from a source marked `aggregator` or Latent Space AINews mirror URLs are always excluded from
     the story pool: they aggregate other sources, so including them inflates
     mention_count and can make any quiet day look busy.
     """
-    if item.source in _AGGREGATOR_SOURCES:
+    spec = source_by_name(item.source)
+    if spec is not None and spec.aggregator:
         return True
     if item.url and _AGGREGATOR_URL_RE.search(item.url):
         return True
