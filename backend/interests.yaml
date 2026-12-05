@@ -1,0 +1,41 @@
+# What the reader wants to see, written as the sentences a matching paper
+# abstract or news story would contain. Each description is embedded on its own
+# and an event scores by its best match, so one narrow interest can carry a
+# story. Keys follow the subfields in profile.yaml. Edit freely.
+
+subfields:
+  Multi-Agent Systems:
+    - "We coordinate several LLM agents with distinct roles through a shared message protocol and measure task success against a single-agent baseline on software engineering benchmarks."
+    - "Agents debate or critique each other's answers over multiple rounds, and we study when multi-agent debate improves factual accuracy and when it amplifies shared errors."
+    - "A planner agent decomposes a long-horizon task and delegates sub-tasks to tool-using worker agents, with credit assignment across the team."
+    - "We train cooperative agents with multi-agent reinforcement learning under partial observability, using centralised training with decentralised execution."
+    - "Emergent communication, negotiation and theory-of-mind behaviour between language-model agents in social simulations and game environments."
+  Efficient and Scalable NLP:
+    - "We quantise model weights and the KV cache to 4 bits or fewer with minimal perplexity loss and report end-to-end inference throughput on a single GPU."
+    - "Speculative decoding with a small draft model or extra decoding heads gives a 2-3x latency speed-up without changing the output distribution."
+    - "Sparse mixture-of-experts routing, load balancing and expert parallelism let us scale parameter count without a matching rise in training FLOPs."
+    - "Linear attention, state-space models and sliding-window attention extend context length to a million tokens at sub-quadratic cost."
+    - "Distilling a large teacher into a small student model and pruning attention heads and layers to cut serving cost while keeping benchmark accuracy."
+  Reinforcement Learning for NLP:
+    - "We fine-tune a language model with reinforcement learning from verifiable rewards on maths and code, using GRPO or PPO with group-normalised advantages."
+    - "Reward models trained on human preference pairs, and how reward hacking and over-optimisation degrade policy quality during RLHF."
+    - "Direct preference optimisation and other offline alternatives to PPO that align a model from preference data without an explicit reward model."
+    - "Process reward models score each intermediate reasoning step so that search and RL training reward correct chains of thought, not only final answers."
+    - "Multi-turn RL for agents that act in tool-use or web environments, with long-horizon credit assignment and sparse rewards."
+  Large Language Models and Foundation Models:
+    - "A new frontier or open-weight model release with its parameter count, context length, training token count and scores on reasoning and coding benchmarks."
+    - "Scaling laws relating loss to compute, data and parameters, including data-constrained regimes and the trade-off between training and inference compute."
+    - "Pretraining data curation, deduplication, synthetic data and data mixture choices, and their measured effect on downstream accuracy."
+    - "Test-time compute and long chain-of-thought reasoning models, and how accuracy scales with the number of thinking tokens."
+    - "Mechanistic interpretability of transformer circuits, sparse autoencoder features and probing of what a language model represents internally."
+  Optimization:
+    - "A new optimizer for large-scale neural network training, compared against AdamW on wall-clock time and final loss, such as Muon, Shampoo or other second-order and orthogonalised updates."
+    - "Learning-rate schedules, warmup-stable-decay, batch-size scaling and hyperparameter transfer across model widths with muP."
+    - "Training instabilities at scale such as loss spikes and attention logit growth, and the normalisation and precision choices that prevent them."
+    - "Convergence theory for stochastic gradient methods in non-convex settings, with rates that explain the behaviour of adaptive optimizers."
+
+# Topics to keep out of the personal layer, copied from profile.yaml.
+mutes:
+  - "crypto"
+  - "AI doomerism drama"
+  - "low-effort agent-framework hype"

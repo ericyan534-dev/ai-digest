@@ -19,6 +19,9 @@ COPY aidigest/ ./aidigest/
 COPY scripts/ ./scripts/
 COPY llm_stages.yaml ./
 COPY sources.yaml ./
+COPY headline_policy.md ./
+COPY interests.yaml ./
+COPY profile.yaml ./
 
 # Switch to non-root user
 USER app
