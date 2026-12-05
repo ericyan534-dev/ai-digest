@@ -39,7 +39,10 @@ async def last_cutoff(
 
 
 async def save_ranked_day(repo: Repo, issue_id: str, kind: str, day: RankedDay) -> None:
-    """Write the issue row and one ``issue_events`` row per slot, replacing any earlier save."""
+    """Write the issue row and one ``issue_events`` row per slot, replacing any earlier save.
+
+    A day ranked again loses its written document, so a ranking and its document cannot disagree.
+    """
     async with repo.connection() as conn:
         await conn.execute(
             """
@@ -47,7 +50,8 @@ async def save_ranked_day(repo: Repo, issue_id: str, kind: str, day: RankedDay) 
             VALUES (%s, %s, %s, %s, %s, %s)
             ON CONFLICT (id) DO UPDATE SET
                 kind=EXCLUDED.kind, window_start=EXCLUDED.window_start,
-                window_end=EXCLUDED.window_end, tier=EXCLUDED.tier, ranked=EXCLUDED.ranked
+                window_end=EXCLUDED.window_end, tier=EXCLUDED.tier, ranked=EXCLUDED.ranked,
+                document=NULL
             """,
             (
                 issue_id,
@@ -71,12 +75,18 @@ async def save_ranked_day(repo: Repo, issue_id: str, kind: str, day: RankedDay) 
 
 
 async def carried(
-    repo: Repo, event_ids: list[str], *, before: datetime | None = None
+    repo: Repo,
+    event_ids: list[str],
+    *,
+    before: datetime | None = None,
+    written_only: bool = True,
 ) -> dict[str, CarriedInfo]:
     """For each event an issue carried, the most recent carry.
 
     With ``before``, only issues whose window ended at or before it count, so a
-    day being ranked again does not see its own earlier save.
+    day being ranked again does not see its own earlier save. With ``written_only``
+    (the default) only issues whose document was written count: a ranking nobody read
+    is not earlier coverage.
     """
     if not event_ids:
         return {}
@@ -87,9 +97,10 @@ async def carried(
             FROM issue_events ie JOIN issues i ON i.id = ie.issue_id
             WHERE ie.event_id = ANY(%s)
               AND (%s::timestamptz IS NULL OR i.window_end <= %s)
+              AND (NOT %s OR i.document IS NOT NULL)
             ORDER BY ie.event_id, i.window_end DESC, i.id DESC
             """,
-            (event_ids, before, before),
+            (event_ids, before, before, written_only),
         )
         rows = await cur.fetchall()
     return {
@@ -99,9 +110,16 @@ async def carried(
 
 
 async def placements(
-    repo: Repo, event_ids: list[str], *, before: datetime | None = None
+    repo: Repo,
+    event_ids: list[str],
+    *,
+    before: datetime | None = None,
+    written_only: bool = True,
 ) -> dict[str, set[str]]:
-    """Every placement any issue gave each event (ending at or before ``before``)."""
+    """Every placement any issue gave each event (ending at or before ``before``).
+
+    With ``written_only`` (the default) only issues whose document was written count.
+    """
     if not event_ids:
         return {}
     async with repo.connection() as conn:
@@ -110,14 +128,25 @@ async def placements(
             SELECT DISTINCT ie.event_id, ie.placement
             FROM issue_events ie JOIN issues i ON i.id = ie.issue_id
             WHERE ie.event_id = ANY(%s) AND (%s::timestamptz IS NULL OR i.window_end <= %s)
+              AND (NOT %s OR i.document IS NOT NULL)
             """,
-            (event_ids, before, before),
+            (event_ids, before, before, written_only),
         )
         rows = await cur.fetchall()
     out: dict[str, set[str]] = {}
     for event_id, placement in rows:
         out.setdefault(str(event_id), set()).add(str(placement))
     return out
+
+
+async def is_written(repo: Repo, issue_id: str) -> bool:
+    """Whether the issue has a stored document."""
+    async with repo.connection() as conn:
+        cur = await conn.execute(
+            "SELECT document IS NOT NULL FROM issues WHERE id = %s", (issue_id,)
+        )
+        row = await cur.fetchone()
+    return bool(row and row[0])
 
 
 async def get_ranked_day(repo: Repo, issue_id: str) -> RankedDay | None:

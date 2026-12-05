@@ -160,7 +160,9 @@ async def _write_day(
             work.note(f"missing_event:{slot.event_id}")
             continue
         events[slot.event_id] = event
-        packs[slot.event_id] = await evidence.build_pack(repo, event, issue_id=issue_id)
+        packs[slot.event_id] = await evidence.build_pack(
+            repo, event, issue_id=issue_id, window_end=day.window_end
+        )
     slots = [s for s in slots if s.event_id in events]
 
     async def limited(coro: Awaitable[Any]) -> Any:

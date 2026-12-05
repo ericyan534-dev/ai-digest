@@ -18,6 +18,7 @@ from aidigest.issue.evidence import Pack, Sentence
 from aidigest.models import Family, Item
 from aidigest.ranking import memory
 from aidigest.ranking.models import RankedDay, Slot
+from tests.ranking_fakes import save_written
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
 
@@ -277,7 +278,7 @@ async def test_prior_for_a_carried_parent_and_none_otherwise(repo: Repo) -> None
         tier="notable",
         slots=[Slot(event_id=parent.id, placement="top", rank=1)],
     )
-    await memory.save_ranked_day(repo, "daily-2026-12-05", "daily", day)
+    await save_written(repo, "daily-2026-12-05", "daily", day)
     pack = await evidence.build_pack(repo, child)
     assert pack.prior == 'Earlier: "The event", 5 December issue.'
 
@@ -418,7 +419,7 @@ async def test_prior_uses_the_issue_date_not_the_window_end(repo: Repo) -> None:
         tier="notable",
         slots=[Slot(event_id=parent.id, placement="top", rank=1)],
     )
-    await memory.save_ranked_day(repo, "daily-2026-12-05", "daily", day)
+    await save_written(repo, "daily-2026-12-05", "daily", day)
     assert (await evidence.build_pack(repo, child)).prior.startswith(
         'Earlier: "The event", 5 December issue.'
     )
@@ -435,7 +436,7 @@ async def test_prior_leaves_out_the_issue_being_written(repo: Repo) -> None:
             tier="notable",
             slots=[Slot(event_id=event.id, placement="top", rank=1)],
         )
-        await memory.save_ranked_day(repo, issue_id, "daily", day)
+        await save_written(repo, issue_id, "daily", day)
     assert (
         await evidence.build_pack(repo, event)
     ).prior == 'Earlier: "The event", 5 December issue.'
@@ -489,7 +490,7 @@ async def test_weekly_issue_shows_its_date_range(repo: Repo) -> None:
         tier="notable",
         slots=[Slot(event_id=event.id, placement="top", rank=1)],
     )
-    await memory.save_ranked_day(repo, "weekly-2026-W49", "weekly", day)
+    await save_written(repo, "weekly-2026-W49", "weekly", day)
     pack = await evidence.build_pack(repo, event)
     assert pack.prior == 'Earlier: "The event", 30 November to 6 December issue.'
 
@@ -506,7 +507,7 @@ async def test_earlier_title_is_the_one_that_issue_printed(repo: Repo) -> None:
         tier="notable",
         slots=[Slot(event_id=event.id, placement="top", rank=1)],
     )
-    await memory.save_ranked_day(repo, "daily-2026-12-04", "daily", day)
+    await save_written(repo, "daily-2026-12-04", "daily", day)
     printed = IssueItem(rank=1, event_id=event.id, kind="top", title="What it was called then")
     doc = IssueDocument(
         schema_="aidigest.issue/2",
@@ -538,3 +539,67 @@ def test_direction_marks_are_removed_with_zero_width_characters() -> None:
     )
     assert sentence.text == "[S7] and ab"
     assert "[S" not in evidence.render_pack(_pack([sentence])).split("[S1] ", 1)[1]
+
+
+@pytest.mark.db
+async def test_an_issue_that_was_never_written_is_not_earlier_coverage(repo: Repo) -> None:
+    event = await _event(repo, [(_item(1), "primary")])
+    day = RankedDay(
+        window_start=NOW - timedelta(days=2),
+        window_end=NOW - timedelta(days=1),
+        tier="notable",
+        slots=[Slot(event_id=event.id, placement="top", rank=1)],
+    )
+    await memory.save_ranked_day(repo, "daily-2026-12-04", "daily", day)
+    assert (await evidence.build_pack(repo, event, issue_id="daily-2026-12-05")).prior == ""
+    pack = await evidence.build_pack(repo, event, issue_id="daily-2026-12-05", written_only=False)
+    assert pack.prior == 'Earlier: "The event", 4 December issue.'
+
+
+@pytest.mark.db
+async def test_pack_uses_only_items_published_before_the_window_end(repo: Repo) -> None:
+    early = _item(1)
+    late = _item(2).model_copy(update={"published_at": NOW + timedelta(hours=3)})
+    event = await _event(repo, [(early, "primary"), (late, "report")])
+    await save_full_text(repo, early.id, FullText("ok", _sentences("Early", 8)))
+    await save_full_text(repo, late.id, FullText("ok", _sentences("Late", 8)))
+    everything = await evidence.build_pack(repo, event)
+    assert {s.item_id for s in everything.sentences} == {early.id, late.id}
+    cut = await evidence.build_pack(repo, event, window_end=NOW + timedelta(hours=1))
+    assert {s.item_id for s in cut.sentences} == {early.id}
+    assert [s.role for s in cut.sources] == ["primary"]
+
+
+@pytest.mark.db
+async def test_earlier_coverage_follows_a_merge(repo: Repo) -> None:
+    from aidigest.events.store import merge_events
+
+    old = await _event(repo, [(_item(1), "primary")])
+    keep = await _event(repo, [(_item(2), "primary")])
+    day = RankedDay(
+        window_start=NOW - timedelta(days=2),
+        window_end=NOW - timedelta(days=1),
+        tier="notable",
+        slots=[Slot(event_id=old.id, placement="top", rank=1)],
+    )
+    await save_written(repo, "daily-2026-12-04", "daily", day)
+    assert (await evidence.build_pack(repo, keep)).prior == ""
+    kept = await merge_events(repo, keep.id, old.id)
+    pack = await evidence.build_pack(repo, kept)
+    assert pack.prior == 'Earlier: "The event", 4 December issue.'
+
+
+@pytest.mark.db
+async def test_latest_earlier_carry_is_chosen_by_window_end_not_by_issue_id(repo: Repo) -> None:
+    event = await _event(repo, [(_item(1), "primary")])
+    # The id that sorts last as a string is the older issue.
+    for issue_id, end in (("daily-z", NOW - timedelta(days=3)), ("daily-a", NOW - timedelta(days=1))):
+        day = RankedDay(
+            window_start=end - timedelta(days=1),
+            window_end=end,
+            tier="notable",
+            slots=[Slot(event_id=event.id, placement="top", rank=1)],
+        )
+        await save_written(repo, issue_id, "daily", day)
+    pack = await evidence.build_pack(repo, event)
+    assert pack.prior == 'Earlier: "The event", daily-a issue.'

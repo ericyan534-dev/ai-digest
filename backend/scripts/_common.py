@@ -9,6 +9,9 @@ from __future__ import annotations
 import logging
 import os
 
+from aidigest.config import get_settings
+from aidigest.llm.ledger import DbLedger, get_ledger, set_ledger
+
 
 def setup_logging(level: str | None = None) -> None:
     """Configure root logging with a compact, grep-able structured format."""
@@ -21,4 +24,15 @@ def setup_logging(level: str | None = None) -> None:
     )
 
 
-__all__ = ["setup_logging"]
+def use_database_ledger() -> None:
+    """Record model calls in the database, so the daily budget holds across script runs.
+
+    The ledger defaults to memory, which starts every run with a fresh budget. A mocked model
+    (tests, offline runs) keeps the memory ledger.
+    """
+    if get_settings().llm_mock or isinstance(get_ledger(), DbLedger):
+        return
+    set_ledger(DbLedger())
+
+
+__all__ = ["setup_logging", "use_database_ledger"]

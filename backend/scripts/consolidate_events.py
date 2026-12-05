@@ -21,7 +21,7 @@ from aidigest.devdb import require_local_db
 from aidigest.events.consolidate import consolidate, plan_merges
 from aidigest.llm.factory import get_llm
 from aidigest.llm.ledger import get_ledger, run_scope
-from scripts._common import setup_logging
+from scripts._common import setup_logging, use_database_ledger
 
 
 async def _main(days: int, dry_run: bool) -> int:
@@ -61,6 +61,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     setup_logging()
+    use_database_ledger()
     sys.exit(asyncio.run(_main(args.days, args.dry_run)))
 
 

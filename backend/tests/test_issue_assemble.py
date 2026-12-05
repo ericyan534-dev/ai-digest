@@ -137,7 +137,7 @@ async def seed(
         family=Family.INDUSTRY,
         url=f"https://site{n}.example.com/post",
         title=f"{actor} {thing}",
-        published_at=NOW,
+        published_at=NOW - timedelta(hours=1),
         **item_kw,
     )
     await repo.upsert_items([item])
@@ -168,6 +168,7 @@ async def save_day(
     notes: dict[str, str] | None = None,
     issue_id: str = ISSUE,
     end: datetime = NOW,
+    written: bool = False,
 ) -> None:
     day = RankedDay(
         window_start=end - timedelta(days=1),
@@ -180,6 +181,9 @@ async def save_day(
         status=status or {},
     )
     await memory.save_ranked_day(repo, issue_id, "daily", day)
+    if written:
+        async with repo.connection() as conn:
+            await conn.execute("UPDATE issues SET document = '{}'::jsonb WHERE id = %s", (issue_id,))
 
 
 def validate_against_schema(doc: IssueDocument) -> None:
@@ -568,7 +572,7 @@ async def test_earlier_coverage_is_carried_by_lead_and_update_items(repo: Repo) 
     lead_ev = await seed(repo, "Acme", "Orion")
     upd = await seed(repo, "Echo", "Lyra")
     earlier = NOW - timedelta(days=1)
-    await save_day(repo, [(lead_ev, "top"), (upd, "top")], issue_id="daily-2026-12-04", end=earlier)
+    await save_day(repo, [(lead_ev, "top"), (upd, "top")], issue_id="daily-2026-12-04", end=earlier, written=True)
     await save_day(repo, [(lead_ev, "lead"), (upd, "update")])
     doc = await assemble.build_issue(repo, llm=FakeLLM(scripts()), issue_id=ISSUE)
     assert doc.lead is not None
@@ -581,7 +585,7 @@ async def test_earlier_coverage_is_carried_by_lead_and_update_items(repo: Repo) 
 async def test_promoted_lead_carries_earlier_coverage(repo: Repo) -> None:
     lead_ev = await seed(repo, "Acme", "Orion")
     top = await seed(repo, "Zento", "Kite")
-    await save_day(repo, [(top, "top")], issue_id="daily-2026-12-04", end=NOW - timedelta(days=1))
+    await save_day(repo, [(top, "top")], issue_id="daily-2026-12-04", end=NOW - timedelta(days=1), written=True)
     await save_day(repo, [(lead_ev, "lead"), (top, "top")])
     doc = await assemble.build_issue(
         repo, llm=FakeLLM(scripts(lead_candidates=no_lead)), issue_id=ISSUE

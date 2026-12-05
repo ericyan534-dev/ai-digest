@@ -52,6 +52,12 @@ jobs:
   pipeline:
     name: Run pipeline job
     runs-on: ubuntu-latest
+    # Every run applies database migrations first; one at a time, so two runs can never
+    # migrate together. A running run is never cancelled and a waiting one is kept (GitHub
+    # holds at most one waiting run per group).
+    concurrency:
+      group: digest-pipeline
+      cancel-in-progress: false
     # A hung run must not block the next scheduled slot (ingest is every 3h)
     # indefinitely; bound it well above the pipeline's normal runtime. The
     # weekly editorial (best-of-N + polish) is the heaviest generation in the
@@ -95,6 +101,12 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements.txt
+
+      # Idempotent: applies db/schema.sql (CREATE ... IF NOT EXISTS) and any numbered
+      # migration not yet recorded in schema_migrations. Every job below writes columns and
+      # tables that these migrations create, so this runs before the first database step.
+      - name: Apply database migrations
+        run: python -m scripts.migrate
 
       - name: Ingest
         if: github.event.schedule == '0 */3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.job == 'ingest')

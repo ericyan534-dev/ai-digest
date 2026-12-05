@@ -29,7 +29,7 @@ from aidigest.measure.pairs import (
     quality,
     sample_pairs,
 )
-from scripts._common import setup_logging
+from scripts._common import setup_logging, use_database_ledger
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "docs" / "measurements"
 SUMMARY_CHARS = 120
@@ -163,6 +163,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=7)
     args = parser.parse_args()
     setup_logging()
+    use_database_ledger()
     raise SystemExit(asyncio.run(_main(args.days, args.same, args.cross, args.seed)))
 
 

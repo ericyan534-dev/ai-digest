@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
@@ -20,6 +20,7 @@ from aidigest.ingest.config import SourceSpec, source_by_name
 from aidigest.ingest.enrich_store import get_discussions
 from aidigest.issue.document import SourceRef
 from aidigest.models import Item
+from aidigest.ranking import select
 
 if TYPE_CHECKING:
     from aidigest.db.repo import Repo
@@ -281,9 +282,9 @@ def _issue_label(issue_id: str) -> str:
 
 
 async def _carried_before(
-    repo: Repo, event_ids: list[str], exclude_issue: str | None
-) -> dict[str, tuple[str, str]]:
-    """For each event, (issue id, placement) of its latest carry before an issue.
+    repo: Repo, event_ids: list[str], exclude_issue: str | None, *, written_only: bool = True
+) -> dict[str, tuple[str, str, datetime]]:
+    """For each event id, (issue id, placement, window end) of its latest carry before an issue.
 
     The issue being written is already stored when its evidence is gathered; it, and any issue
     dated after it, must not count as the earlier coverage of its own events. Without
@@ -292,7 +293,7 @@ async def _carried_before(
     async with repo.connection() as conn:
         cur = await conn.execute(
             """
-            SELECT DISTINCT ON (ie.event_id) ie.event_id, ie.issue_id, ie.placement
+            SELECT DISTINCT ON (ie.event_id) ie.event_id, ie.issue_id, ie.placement, i.window_end
             FROM issue_events ie JOIN issues i ON i.id = ie.issue_id
             WHERE ie.event_id = ANY(%s) AND (
                 %s::text IS NULL OR (
@@ -300,11 +301,12 @@ async def _carried_before(
                         COALESCE((SELECT window_end FROM issues WHERE id = %s), 'infinity'::timestamptz)
                 )
             )
+            AND (NOT %s OR i.document IS NOT NULL)
             ORDER BY ie.event_id, i.window_end DESC, i.id DESC
             """,
-            (event_ids, exclude_issue, exclude_issue, exclude_issue),
+            (event_ids, exclude_issue, exclude_issue, exclude_issue, written_only),
         )
-        return {r[0]: (r[1], r[2]) for r in await cur.fetchall()}
+        return {r[0]: (r[1], r[2], r[3]) for r in await cur.fetchall()}
 
 
 async def _printed_title(repo: Repo, issue_id: str, event_id: str) -> str | None:
@@ -325,31 +327,49 @@ async def _printed_title(repo: Repo, issue_id: str, event_id: str) -> str | None
     return None
 
 
-async def _prior(repo: Repo, event: Event, exclude_issue: str | None) -> str:
-    ids = [event.id] + ([event.parent_event_id] if event.parent_event_id else [])
-    carried = await _carried_before(repo, ids, exclude_issue)
-    for event_id in ids:
-        info = carried.get(event_id)
-        if info is None:
+async def _prior(
+    repo: Repo, event: Event, exclude_issue: str | None, *, written_only: bool = True
+) -> str:
+    """The earlier-coverage line for the event or, failing that, its parent.
+
+    An issue may have carried the event under an id it has since been merged away from, so
+    every id an event has had is looked at, and the latest carry among them counts.
+    """
+    roots = [event.id] + ([event.parent_event_id] if event.parent_event_id else [])
+    names = await select.aliases(repo, roots)
+    carried = await _carried_before(repo, list(names), exclude_issue, written_only=written_only)
+    for root in roots:
+        # Within one event the issue whose window ended last wins.
+        found = [(carried[a][2], carried[a][0], a) for a in carried if names.get(a) == root]
+        if not found:
             continue
-        issue_id = info[0]
-        title = await _printed_title(repo, issue_id, event_id)
+        _, issue_id, carrier = max(found)
+        title = await _printed_title(repo, issue_id, carrier)
         if title is None:
-            earlier = event if event_id == event.id else await store.get_event(repo, event_id)
+            earlier = event if root == event.id else await store.get_event(repo, root)
             title = earlier.title if earlier else ""
         return f'Earlier: "{title}", {_issue_label(issue_id)} issue.'
     return ""
 
 
 async def build_pack(
-    repo: Repo, event: Event, *, max_sentences: int = 120, issue_id: str | None = None
+    repo: Repo,
+    event: Event,
+    *,
+    max_sentences: int = 120,
+    issue_id: str | None = None,
+    written_only: bool = True,
+    window_end: datetime | None = None,
 ) -> Pack:
     """Gather an event's numbered evidence sentences, sources and context.
 
-    `issue_id` names the issue being written, which does not count as earlier coverage.
+    `issue_id` names the issue being written, which does not count as earlier coverage; with
+    `written_only` (the default) neither does an issue whose document was never written.
+    With `window_end`, only items published before it are used, as the ranking saw them.
     """
     members = await store.event_items(repo, event.id)
-    by_id = {it.id: it for it in await repo.get_items_by_ids([m[0] for m in members])}
+    fetched = await repo.get_items_by_ids([m[0] for m in members])
+    by_id = {it.id: it for it in fetched if window_end is None or it.published_at < window_end}
     roles = {item_id: role for item_id, role in members}
     ordered = [item_id for item_id, _ in members if item_id in by_id]
     primary_id = event.primary_item_id if event.primary_item_id in by_id else None
@@ -395,7 +415,7 @@ async def build_pack(
         sentences=sentences,
         sources=sources,
         meta=_meta(by_id.get(primary_id) if primary_id else None, [by_id[i] for i in ordered]),
-        prior=await _prior(repo, event, issue_id),
+        prior=await _prior(repo, event, issue_id, written_only=written_only),
         thin=evidence < THIN_BELOW,
         source_item_ids=ordered,
     )

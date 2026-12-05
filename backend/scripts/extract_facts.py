@@ -20,7 +20,7 @@ from aidigest.devdb import require_local_db
 from aidigest.events.facts import extract_pending
 from aidigest.llm.factory import get_llm
 from aidigest.llm.ledger import get_ledger, run_scope
-from scripts._common import setup_logging
+from scripts._common import setup_logging, use_database_ledger
 
 
 async def _main(days: int, limit: int) -> int:
@@ -48,6 +48,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=2000, help="most items to read")
     args = parser.parse_args()
     setup_logging()
+    use_database_ledger()
     sys.exit(asyncio.run(_main(args.days, args.limit)))
 
 

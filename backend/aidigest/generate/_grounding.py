@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 
-from aidigest.generate._shared import story_items
+from aidigest.generate._shared import item_text, story_items
 from aidigest.models import Item, Story
 
 # Minimum substantive source body (across a story's items) to allow a written
@@ -40,7 +40,7 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 def substantive_source_len(story: Story, items_by_id: dict[str, Item]) -> int:
     """Total length of real body text across a story's member items."""
-    return sum(len((it.raw_text or "").strip()) for it in story_items(story, items_by_id))
+    return sum(len(item_text(it).strip()) for it in story_items(story, items_by_id))
 
 
 def is_thin_source(story: Story, items_by_id: dict[str, Item]) -> bool:
@@ -53,7 +53,7 @@ def source_digits(story: Story, items_by_id: dict[str, Item]) -> str:
     parts = [story.title]
     for it in story_items(story, items_by_id):
         parts.append(it.title or "")
-        parts.append(it.raw_text or "")
+        parts.append(item_text(it))
     return re.sub(r",", "", " ".join(parts))
 
 

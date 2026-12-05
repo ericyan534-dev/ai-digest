@@ -29,7 +29,7 @@ from aidigest.measure.views import (
     PublishedPoolView,
     RankedView,
 )
-from scripts._common import setup_logging
+from scripts._common import setup_logging, use_database_ledger
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "docs" / "measurements"
 VIEWS = ("legacy", "published_pool", "events", "ranked")
@@ -108,6 +108,7 @@ def main() -> None:
     args = parser.parse_args()
     require_local_db()
     setup_logging()
+    use_database_ledger()
     asyncio.run(_main(args.days, args.view, args.until))
 
 

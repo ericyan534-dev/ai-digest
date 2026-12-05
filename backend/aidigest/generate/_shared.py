@@ -42,6 +42,11 @@ def parse_json_obj(raw: str) -> dict:
     return {}
 
 
+def item_text(item: Item) -> str:
+    """The best body text an item has: the fetched article when there is one, else the feed text."""
+    return item.full_text or item.raw_text or ""
+
+
 def story_items(story: Story, items_by_id: dict[str, Item]) -> list[Item]:
     """Resolve a story's member items, representative first, missing ids skipped."""
     items: list[Item] = []
@@ -75,7 +80,7 @@ def sources_block(
         return f"(no source text available; title: {story.title})"
     lines: list[str] = []
     for item in items:
-        body = (item.raw_text or "").strip().replace("\n", " ")
+        body = item_text(item).strip().replace("\n", " ")
         if len(body) > max_chars:
             body = body[:max_chars].rstrip() + "…"
         url = item.url or ""

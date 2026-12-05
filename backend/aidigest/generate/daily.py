@@ -21,6 +21,7 @@ import re
 
 from aidigest.generate._grounding import is_thin_source, source_digits, strip_ungrounded
 from aidigest.generate._shared import (
+    item_text,
     parse_json_obj,
     sources_block,
     story_links,
@@ -354,7 +355,7 @@ _TOP_HEADING = "⚡ Top Stories"
 def _source_snippet(story: Story, items_by_id: dict[str, Item], *, limit: int = 240) -> str:
     """A short cleaned slice of the representative item's text (for number-grounding)."""
     item = items_by_id.get(story.representative_item_id or "")
-    text = (item.raw_text if item else "") or ""
+    text = item_text(item) if item else ""
     return " ".join(text.split())[:limit]
 
 

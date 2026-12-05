@@ -80,3 +80,21 @@ def test_strip_tolerates_reworded_units() -> None:
     text = "Patronus raised $50M for agent testing."
     cleaned, dropped = strip_ungrounded(text, source)
     assert dropped == 0 and "50" in cleaned
+
+
+def test_fetched_article_text_grounds_a_story_whose_feed_text_is_empty() -> None:
+    from aidigest.generate._grounding import source_digits
+    from aidigest.generate._shared import sources_block
+    from aidigest.generate.daily import _source_snippet
+
+    bare = _item("i3", "Lab post", body="")
+    fetched = bare.model_copy(
+        update={"full_text": "The lab trained a 70B model on 15T tokens. " * 12}
+    )
+    by_id = {fetched.id: fetched}
+    story = _story(fetched)
+    assert is_thin_source(story, by_id) is False
+    assert "15T" in source_digits(story, by_id)
+    assert "70B model" in sources_block(story, by_id)
+    assert _source_snippet(story, by_id).startswith("The lab trained")
+    assert is_thin_source(_story(bare), {bare.id: bare}) is True

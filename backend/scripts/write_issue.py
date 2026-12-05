@@ -19,7 +19,7 @@ from aidigest.devdb import require_local_db
 from aidigest.issue import assemble
 from aidigest.issue.document import IssueDocument
 from aidigest.llm.factory import get_llm
-from scripts._common import setup_logging
+from scripts._common import setup_logging, use_database_ledger
 
 OUT_DIR = Path("out") / "issues"
 
@@ -59,6 +59,7 @@ def main() -> None:
     parser.add_argument("--date", required=True, help="issue date, YYYY-MM-DD")
     args = parser.parse_args()
     setup_logging()
+    use_database_ledger()
     sys.exit(asyncio.run(_main(args.date)))
 
 

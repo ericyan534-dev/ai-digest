@@ -17,7 +17,7 @@ from aidigest.models import Family, Item
 from aidigest.ranking import memory, select, tuning
 from aidigest.ranking.models import RankedDay, Slot
 from aidigest.ranking.personal import Interests
-from tests.ranking_fakes import FakeLLM, shown
+from tests.ranking_fakes import FakeLLM, save_written, shown
 
 END = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
 START = END - timedelta(hours=24)
@@ -160,7 +160,7 @@ async def test_carried_lead_returns_only_as_an_update_on_new_primary(repo: Repo)
         tier="notable",
         slots=[Slot(event_id="yest", placement="lead", rank=1)],
     )
-    await memory.save_ranked_day(repo, "daily-2026-12-01", "daily", prev)
+    await save_written(repo, "daily-2026-12-01", "daily", prev)
 
     await _attach(repo, "yest", 1, "report", START + timedelta(hours=3))
     await _attach(repo, "yest", 2, "report", START + timedelta(hours=4))
@@ -336,7 +336,7 @@ async def test_status_counts_events_sources_and_failures(repo: Repo) -> None:
 @pytest.mark.db
 async def test_rank_and_save_uses_the_last_cutoff_and_reruns_the_same_day(repo: Repo) -> None:
     cutoff = START + timedelta(hours=1)
-    await memory.save_ranked_day(
+    await save_written(
         repo, "daily-2026-12-01", "daily",
         RankedDay(window_start=cutoff - timedelta(days=1), window_end=cutoff, tier="quiet",
                   slots=[]),
@@ -470,7 +470,7 @@ async def _merge_yesterdays_lead_into_today(repo: Repo) -> None:
         tier="notable",
         slots=[Slot(event_id="yest", placement="lead", rank=1)],
     )
-    await memory.save_ranked_day(repo, "daily-2026-12-01", "daily", prev)
+    await save_written(repo, "daily-2026-12-01", "daily", prev)
     # The merged event keeps one primary, the older one from yesterday.
     await store.merge_events(repo, "today", "yest")
 
@@ -522,16 +522,16 @@ async def test_ranked_view_reads_daily_issues_as_of_their_cutoff(repo: Repo) -> 
     )
     await store.attach_item(repo, "e", "e-late", "primary", keys=[])
     one = Slot(event_id="e", placement="lead", rank=1)
-    await memory.save_ranked_day(
+    await save_written(
         repo, "daily-2026-12-02", "daily",
         RankedDay(window_start=START, window_end=END, tier="notable", slots=[one]),
     )  # fmt: skip
-    await memory.save_ranked_day(
+    await save_written(
         repo, "daily-2026-12-01", "daily",
         RankedDay(window_start=START - timedelta(days=1), window_end=START, tier="quiet",
                   slots=[]),
     )  # fmt: skip
-    await memory.save_ranked_day(
+    await save_written(
         repo, "weekly-2026-W49", "weekly",
         RankedDay(window_start=START, window_end=END, tier="notable", slots=[one]),
     )  # fmt: skip
@@ -551,7 +551,7 @@ async def test_a_story_that_led_then_updated_cannot_lead_again(repo: Repo) -> No
         ("daily-2026-11-30", START - timedelta(hours=24), "lead"),
         ("daily-2026-12-01", START, "update"),
     ):
-        await memory.save_ranked_day(
+        await save_written(
             repo, issue_id, "daily",
             RankedDay(window_start=end - timedelta(hours=24), window_end=end, tier="notable",
                       slots=[Slot(event_id="story", placement=placement, rank=1)]),
@@ -586,3 +586,35 @@ async def test_a_past_day_takes_title_type_and_primary_from_its_own_members(repo
     assert shown(prompt) == ["Early headline"]
     assert "type: product" in prompt.rsplit("# Events", 1)[-1]
     assert "Later headline" not in prompt.rsplit("# Events", 1)[-1]
+
+
+@pytest.mark.db
+async def test_rank_window_ignores_unwritten_days_unless_asked(repo: Repo) -> None:
+    from aidigest.ranking import select as select_module
+
+    inspected: list[bool] = []
+    real = select_module._carried
+
+    async def spy(repo: Repo, ids: list[str], before: Any, *, written_only: bool = True) -> Any:
+        inspected.append(written_only)
+        return await real(repo, ids, before, written_only=written_only)
+
+    original = select_module._carried
+    select_module._carried = spy  # type: ignore[assignment]
+    try:
+        start = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+        end = start + timedelta(days=1)
+        await select_module.rank_window(
+            repo, llm=FakeLLM({}), window_start=start, window_end=end, run_model=False
+        )
+        await select_module.rank_window(
+            repo,
+            llm=FakeLLM({}),
+            window_start=start,
+            window_end=end,
+            run_model=False,
+            memory_written_only=False,
+        )
+    finally:
+        select_module._carried = original
+    assert inspected == [True, False]

@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 from datetime import UTC, date, datetime
 
+from aidigest.db.repo import Repo
 from aidigest.events.models import Event, EventType, ItemFacts, Role
 from aidigest.models import Family, Item
-from aidigest.ranking.models import Checklist, ScoredEvent, Signals
+from aidigest.ranking.models import Checklist, RankedDay, ScoredEvent, Signals
 from aidigest.ranking.signals import Member
 from tests.events_fakes import FakeLLM
 
@@ -96,3 +97,12 @@ def member(
 
 
 __all__ = ["NOW", "FakeLLM", "event", "member", "scored", "shown", "signals"]
+
+
+async def save_written(repo: Repo, issue_id: str, kind: str, day: RankedDay) -> None:
+    """Save a ranked day and mark its issue as written, as an earlier issue that was published."""
+    from aidigest.ranking import memory
+
+    await memory.save_ranked_day(repo, issue_id, kind, day)
+    async with repo.connection() as conn:
+        await conn.execute("UPDATE issues SET document = '{}'::jsonb WHERE id = %s", (issue_id,))

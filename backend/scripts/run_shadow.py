@@ -24,7 +24,7 @@ from aidigest.devdb import require_local_db
 from aidigest.flows import shadow
 from aidigest.issue.document import all_items
 from aidigest.llm.factory import get_llm
-from scripts._common import setup_logging
+from scripts._common import setup_logging, use_database_ledger
 
 DEFAULT_OUT = Path("out") / "shadow"
 
@@ -104,6 +104,7 @@ def main() -> None:
     args = parser.parse_args()
     skip = parse_skip(args.skip)
     setup_logging()
+    use_database_ledger()
     sys.exit(asyncio.run(_main(args.date, args.out, skip, args.send_telegram)))
 
 

@@ -345,3 +345,27 @@ def test_telegram_is_sent_only_for_a_complete_issue_with_items() -> None:
     assert "no items" in (run_shadow.unsent_reason(result([ok], empty)) or "")
     assert "no items" in (run_shadow.unsent_reason(result([ok], None)) or "")
     assert isinstance(item(1, "lead", "x"), IssueItem)
+
+
+@pytest.mark.db
+async def test_a_window_ending_in_the_future_is_cut_back_to_now(
+    repo: Repo, calls: Calls, tmp_path: Path
+) -> None:
+    now = datetime(2026, 12, 5, 9, 30, tzinfo=UTC)  # before the 15:00 UTC cutoff of the day
+    result = await shadow.run_shadow(
+        repo, llm=FakeLLM(scripts()), day=DAY, out_root=tmp_path, now=now
+    )
+    assert calls.args["rank"]["window_end"] == now
+    assert calls.args["facts"]["since"] == now - timedelta(days=3)
+    assert stage(result, "rank").detail["window_end_clamped"] is True
+    assert stage(result, "rank").detail["window_end"] == now.isoformat()
+
+
+@pytest.mark.db
+async def test_a_finished_day_keeps_its_window(repo: Repo, calls: Calls, tmp_path: Path) -> None:
+    now = datetime(2026, 12, 6, 8, 0, tzinfo=UTC)
+    result = await shadow.run_shadow(
+        repo, llm=FakeLLM(scripts()), day=DAY, out_root=tmp_path, now=now
+    )
+    assert calls.args["rank"]["window_end"] == END
+    assert stage(result, "rank").detail["window_end_clamped"] is False

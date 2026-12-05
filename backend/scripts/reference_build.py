@@ -21,7 +21,7 @@ from aidigest.llm.factory import get_llm
 from aidigest.measure.consensus import build_range
 from aidigest.measure.extract import extract_pending
 from aidigest.measure.store import built_windows, list_consensus, list_issues
-from scripts._common import setup_logging
+from scripts._common import setup_logging, use_database_ledger
 
 CURATORS = ("ainews", "tldr_ai")
 
@@ -77,6 +77,7 @@ def main() -> None:
     args = parser.parse_args()
     require_local_db()
     setup_logging()
+    use_database_ledger()
     sys.exit(asyncio.run(_main(args.days)))
 
 

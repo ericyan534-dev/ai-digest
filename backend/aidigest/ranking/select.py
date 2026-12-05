@@ -75,7 +75,7 @@ async def _window_events(repo: Repo, start: datetime, end: datetime) -> list[Eve
     return await store.get_events(repo, ids)
 
 
-async def _aliases(repo: Repo, event_ids: list[str]) -> dict[str, str]:
+async def aliases(repo: Repo, event_ids: list[str]) -> dict[str, str]:
     """Every id each event has had, mapped to the event: itself and the events merged into it."""
     async with repo.connection() as conn:
         cur = await conn.execute(
@@ -92,17 +92,19 @@ async def _aliases(repo: Repo, event_ids: list[str]) -> dict[str, str]:
         return {str(r[0]): str(r[1]) for r in await cur.fetchall()}
 
 
-async def _carried(repo: Repo, event_ids: list[str], before: datetime) -> dict[str, set[str]]:
+async def _carried(
+    repo: Repo, event_ids: list[str], before: datetime, *, written_only: bool = True
+) -> dict[str, set[str]]:
     """Every placement earlier issues gave each event, under any id it has had.
 
     The whole history counts, not only the latest carry: a story that led and
     was then shown as an update has still led.
     """
-    aliases = await _aliases(repo, event_ids)
-    found = await memory.placements(repo, list(aliases), before=before)
+    names = await aliases(repo, event_ids)
+    found = await memory.placements(repo, list(names), before=before, written_only=written_only)
     out: dict[str, set[str]] = {}
     for alias, places in found.items():
-        out.setdefault(aliases[alias], set()).update(places)
+        out.setdefault(names[alias], set()).update(places)
     return out
 
 
@@ -317,8 +319,12 @@ async def rank_window(
     window_end: datetime,
     interests: Interests | None = None,
     run_model: bool = True,
+    memory_written_only: bool = True,
 ) -> RankedDay:
     """Rank the events of ``[window_start, window_end)`` into a day's slots.
+
+    Earlier coverage counts only issues whose document was written, unless
+    ``memory_written_only`` is False (a replay that only ranks must remember its own days).
 
     Everything is read as of ``window_end``: members published before it,
     metrics snapshots and discussions taken at or before it. A past day ranked
@@ -331,7 +337,9 @@ async def rank_window(
     events = await _window_events(repo, start, end)
     members, member_fallbacks = await _members(repo, [e.id for e in events], end)
     events = [_as_of_event(e, members[e.id]) for e in events if members[e.id]]
-    carried = await _carried(repo, [e.id for e in events], before=start)
+    carried = await _carried(
+        repo, [e.id for e in events], before=start, written_only=memory_written_only
+    )
     events = [e for e in events if e.first_seen_at >= start or e.id in carried]
     if not events:
         return RankedDay(
@@ -544,6 +552,7 @@ async def rank_and_save(
     issue_id: str,
     window_end: datetime,
     run_model: bool = True,
+    memory_written_only: bool = True,
 ) -> RankedDay:
     """Rank the window since the last daily cutoff and store it as ``issue_id``.
 
@@ -553,7 +562,12 @@ async def rank_and_save(
     """
     start = await window_start_for(repo, window_end)
     day = await rank_window(
-        repo, llm=llm, window_start=start, window_end=window_end, run_model=run_model
+        repo,
+        llm=llm,
+        window_start=start,
+        window_end=window_end,
+        run_model=run_model,
+        memory_written_only=memory_written_only,
     )
     await memory.save_ranked_day(repo, issue_id, "daily", day)
     if run_model and "lead_strength" in day.status:
@@ -569,4 +583,4 @@ async def window_start_for(repo: Repo, window_end: datetime) -> datetime:
     return start or window_end - timedelta(hours=tuning.DEFAULT_WINDOW_HOURS)
 
 
-__all__ = ["rank_and_save", "rank_window", "trailing_reference", "window_start_for"]
+__all__ = ["aliases", "rank_and_save", "rank_window", "trailing_reference", "window_start_for"]

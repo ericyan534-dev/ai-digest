@@ -133,14 +133,20 @@ async def run_shadow(
     out_root: Path,
     since_days: int = 3,
     skip: frozenset[str] = frozenset(),
+    now: datetime | None = None,
 ) -> ShadowResult:
     """Run facts, assign, consolidate, rank, write and render for `day`; never raises.
 
     `skip` names stages among facts, assign and consolidate to leave out (their results
-    are already stored). The files go under `out_root/<issue id>/`.
+    are already stored). The files go under `out_root/<issue id>/`. A window that would end
+    after `now` (the clock, given for tests) is cut back to `now`, so a day is never ranked
+    before it has finished; the rank stage records that.
     """
     issue_id = f"daily-{day.isoformat()}"
-    end = window_end or datetime.combine(day, CUTOFF)
+    wanted = window_end or datetime.combine(day, CUTOFF)
+    current = now or datetime.now(UTC)
+    end = min(wanted, current)
+    clamped = end < wanted
     since = end - timedelta(days=since_days)
     run = _Run(repo, issue_id)
     out_dir = out_root / issue_id
@@ -158,6 +164,7 @@ async def run_shadow(
         run.ranked = await rank_and_save(repo, llm=llm, issue_id=issue_id, window_end=end)
         slots = Counter(slot.placement for slot in run.ranked.slots)
         return {
+            "window_end_clamped": clamped,
             "tier": run.ranked.tier,
             "slots": dict(slots),
             "degraded": list(run.ranked.degraded),

@@ -12,6 +12,7 @@ from aidigest.events.store import create_event
 from aidigest.models import Family, Item
 from aidigest.ranking import memory
 from aidigest.ranking.models import RankedDay, Slot
+from tests.ranking_fakes import save_written
 
 NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
@@ -94,7 +95,7 @@ async def test_last_cutoff(repo: Repo) -> None:
 async def test_carried_returns_most_recent_placement(repo: Repo) -> None:
     a, b, c = [await _seed_event(repo, i) for i in range(3)]
     d1, d2 = NOW, NOW + timedelta(days=1)
-    await memory.save_ranked_day(
+    await save_written(
         repo,
         "daily-1",
         "daily",
@@ -103,7 +104,7 @@ async def test_carried_returns_most_recent_placement(repo: Repo) -> None:
             [Slot(event_id=a, placement="lead", rank=1), Slot(event_id=b, placement="top", rank=2)],
         ),
     )
-    await memory.save_ranked_day(
+    await save_written(
         repo, "daily-2", "daily", _day(d2, [Slot(event_id=a, placement="update", rank=1)])
     )
     got = await memory.carried(repo, [a, b, c])
@@ -127,10 +128,10 @@ async def test_daily_lead_strengths_in_date_order_from_since(repo: Repo) -> None
 async def test_before_filters_ignore_later_issues_and_scores(repo: Repo) -> None:
     a = await _seed_event(repo, 0)
     early, late = NOW, NOW + timedelta(days=1)
-    await memory.save_ranked_day(
+    await save_written(
         repo, "daily-early", "daily", _day(early, [Slot(event_id=a, placement="lead", rank=1)])
     )
-    await memory.save_ranked_day(
+    await save_written(
         repo, "daily-late", "daily", _day(late, [Slot(event_id=a, placement="brief", rank=1)])
     )
     assert (await memory.carried(repo, [a]))[a].issue_id == "daily-late"
@@ -157,6 +158,36 @@ async def test_an_event_in_two_slots_is_stored_once_at_its_best_rank(repo: Repo)
         NOW,
         [Slot(event_id=a, placement="paper", rank=2), Slot(event_id=a, placement="top", rank=1)],
     )
-    await memory.save_ranked_day(repo, "daily-x", "daily", day)
+    await save_written(repo, "daily-x", "daily", day)
     assert await _issue_event_rows(repo, "daily-x") == [(a, "top", 1)]
     assert await memory.get_ranked_day(repo, "daily-x") == day
+
+
+@pytest.mark.db
+async def test_issues_never_written_are_not_earlier_coverage(repo: Repo) -> None:
+    a = await _seed_event(repo, 0)
+    await memory.save_ranked_day(
+        repo, "daily-r", "daily", _day(NOW, [Slot(event_id=a, placement="lead", rank=1)])
+    )
+    assert await memory.carried(repo, [a]) == {}
+    assert await memory.placements(repo, [a]) == {}
+    assert (await memory.carried(repo, [a], written_only=False))[a].issue_id == "daily-r"
+    assert await memory.placements(repo, [a], written_only=False) == {a: {"lead"}}
+    await save_written(
+        repo, "daily-r", "daily", _day(NOW, [Slot(event_id=a, placement="lead", rank=1)])
+    )
+    assert (await memory.carried(repo, [a]))[a].issue_id == "daily-r"
+    assert await memory.placements(repo, [a]) == {a: {"lead"}}
+
+
+@pytest.mark.db
+async def test_ranking_a_day_again_clears_its_document(repo: Repo) -> None:
+    a = await _seed_event(repo, 0)
+    day = _day(NOW, [Slot(event_id=a, placement="top", rank=1)])
+    await save_written(repo, "daily-r", "daily", day)
+    assert (await memory.carried(repo, [a]))[a].issue_id == "daily-r"
+    await memory.save_ranked_day(repo, "daily-r", "daily", day)
+    async with repo.connection() as conn:
+        cur = await conn.execute("SELECT document IS NULL FROM issues WHERE id = 'daily-r'")
+        assert await cur.fetchone() == (True,)
+    assert await memory.carried(repo, [a]) == {}
