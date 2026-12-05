@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import logging
 
+import httpx
+
 from aidigest.config import Settings, get_settings
 from aidigest.deliver.render_md import render_telegram_text
 from aidigest.ingest.base import make_async_client, with_retry
@@ -194,7 +196,11 @@ async def send_daily(digest: DailyDigest, *, settings: Settings | None = None) -
     try:
         return await _post_send_message(payload, token=cfg.telegram_bot_token)
     except Exception as exc:  # noqa: BLE001 — delivery is best-effort, never fatal
-        log.warning("telegram send_daily failed: %s", exc)
+        # The exception text can carry the request URL, which holds the bot token.
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        log.warning(
+            "telegram sendMessage failed: %s", f"HTTP {status}" if status else type(exc).__name__
+        )
         return False
 
 

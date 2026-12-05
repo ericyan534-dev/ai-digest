@@ -1,0 +1,315 @@
+{
+  "$defs": {
+    "IssueItem": {
+      "properties": {
+        "caveat": {
+          "default": "",
+          "title": "Caveat",
+          "type": "string"
+        },
+        "cites": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Cites",
+          "type": "array"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "lead",
+            "top",
+            "brief",
+            "paper",
+            "pulse",
+            "update"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "meta": {
+          "default": "",
+          "title": "Meta",
+          "type": "string"
+        },
+        "paragraphs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paragraphs",
+          "type": "array"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "title": "Points",
+          "type": "array"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/SourceRef"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "topic": {
+          "default": "other",
+          "title": "Topic",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rank",
+        "event_id",
+        "kind",
+        "title"
+      ],
+      "title": "IssueItem",
+      "type": "object"
+    },
+    "IssueSection": {
+      "properties": {
+        "heading": {
+          "title": "Heading",
+          "type": "string"
+        },
+        "intro": {
+          "default": "",
+          "title": "Intro",
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/IssueItem"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "heading"
+      ],
+      "title": "IssueSection",
+      "type": "object"
+    },
+    "IssueStatus": {
+      "properties": {
+        "degraded": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Degraded",
+          "type": "array"
+        },
+        "events_considered": {
+          "default": 0,
+          "title": "Events Considered",
+          "type": "integer"
+        },
+        "sources_failed": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sources Failed",
+          "type": "array"
+        },
+        "sources_used": {
+          "default": 0,
+          "title": "Sources Used",
+          "type": "integer"
+        }
+      },
+      "title": "IssueStatus",
+      "type": "object"
+    },
+    "Point": {
+      "properties": {
+        "cites": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Cites",
+          "type": "array"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "text"
+      ],
+      "title": "Point",
+      "type": "object"
+    },
+    "SourceRef": {
+      "properties": {
+        "domain": {
+          "title": "Domain",
+          "type": "string"
+        },
+        "role": {
+          "title": "Role",
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "domain",
+        "role"
+      ],
+      "title": "SourceRef",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "cost_usd": {
+      "default": 0.0,
+      "title": "Cost Usd",
+      "type": "number"
+    },
+    "date": {
+      "format": "date",
+      "title": "Date",
+      "type": "string"
+    },
+    "headline": {
+      "title": "Headline",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^(daily-\\d{4}-\\d{2}-\\d{2}|weekly-\\d{4}-W\\d{2})$",
+      "title": "Id",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "daily",
+        "weekly"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "lead": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IssueItem"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "model": {
+      "default": "",
+      "title": "Model",
+      "type": "string"
+    },
+    "number": {
+      "title": "Number",
+      "type": "integer"
+    },
+    "preheader": {
+      "default": "",
+      "title": "Preheader",
+      "type": "string"
+    },
+    "published_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Published At"
+    },
+    "quiet": {
+      "title": "Quiet",
+      "type": "boolean"
+    },
+    "schema": {
+      "const": "aidigest.issue/2",
+      "title": "Schema",
+      "type": "string"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/$defs/IssueSection"
+      },
+      "title": "Sections",
+      "type": "array"
+    },
+    "status": {
+      "$ref": "#/$defs/IssueStatus"
+    },
+    "tier": {
+      "enum": [
+        "breakthrough",
+        "notable",
+        "quiet"
+      ],
+      "title": "Tier",
+      "type": "string"
+    },
+    "timezone": {
+      "title": "Timezone",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "id",
+    "kind",
+    "date",
+    "timezone",
+    "published_at",
+    "headline",
+    "tier",
+    "quiet",
+    "number",
+    "lead",
+    "sections",
+    "status"
+  ],
+  "title": "IssueDocument",
+  "type": "object"
+}

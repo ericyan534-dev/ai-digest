@@ -26,6 +26,9 @@ trafilatura==2.0.0
 pyyaml==6.0.2
 numpy==2.2.1
 
+# --- Issue document schema validation ---
+jsonschema==4.26.0
+
 # --- Optional observability (uncomment to enable Langfuse tracing; no-op without it) ---
 # langfuse>=2.0
 
