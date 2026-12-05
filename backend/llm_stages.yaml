@@ -1,6 +1,6 @@
 # Per-stage model, thinking level and output limit for every generation call.
 # Override the file location with AIDIGEST_LLM_STAGES.
-reference_extract: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
+reference_extract: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 16384}
 match_confirm: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
 item_extract: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
 event_assign: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}

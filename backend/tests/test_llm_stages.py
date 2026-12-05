@@ -8,12 +8,16 @@ from aidigest.llm.pricing import cost_usd
 from aidigest.llm.stages import StageConfig, get_stage
 
 
-def test_stage_table_matches_the_plan() -> None:
+def test_stage_table_values() -> None:
     assert get_stage("item_extract") == StageConfig(
         model="gemini-4-hydrogen", thinking="low", max_output_tokens=4096
     )
     assert get_stage("rank_list").thinking == "high"
     assert get_stage("rank_list").max_output_tokens == 16384
+    # long newsletter chunks spend thousands of thought tokens even at low thinking
+    assert get_stage("reference_extract") == StageConfig(
+        model="gemini-4-hydrogen", thinking="low", max_output_tokens=16384
+    )
     assert get_stage("judge").model == "gemini-4-carbon"
     with pytest.raises(KeyError, match="item_extract"):
         get_stage("nope")
