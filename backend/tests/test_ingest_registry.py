@@ -18,16 +18,18 @@ def since() -> datetime:
 
 def test_all_adapters_conform_to_protocol() -> None:
     adapters = registry.all_adapters()
-    assert len(adapters) == 24  # openreview and the reddit archive are disabled
+    # openreview, the reddit archive and the stalled smol.ai feed are disabled
+    assert len(adapters) == 23
     names = {a.name for a in adapters}
     # core adapters present
     for expected in {
         "hn",
         "arxiv",
         "hf_papers",
-        "smol.ai",
+        "rss:latent-space",
     }:
         assert expected in names
+    assert "smol.ai" not in names
     # RSS feeds present and namespaced
     assert any(n.startswith("rss:") for n in names)
     for a in adapters:

@@ -53,7 +53,7 @@ class ItemFacts(BaseModel):
     event_date: date | None = None
     topic: Topic = "other"
     embedding: list[float] | None = None
-    method: Literal["llm", "rule"] = "llm"
+    method: Literal["llm", "rule", "gave_up"] = "llm"
 
 
 class Event(BaseModel):

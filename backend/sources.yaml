@@ -11,9 +11,12 @@ sources:
     params: {categories: [cs.CL, cs.LG, cs.AI, cs.MA, cs.IR, stat.ML]}
   - {name: openreview, kind: openreview, family: academia, enabled: false, authority: 0.9}
   - {name: hf_papers, kind: hf_papers, family: academia, authority: 0.8}
+  # The smol.ai feed stopped updating in September 2026; the AINews newsletter now
+  # arrives through the Latent Space feed (see rss:latent-space).
   - name: smol.ai
     kind: rss
     family: meta
+    enabled: false
     aggregator: true
     params: {url: https://news.smol.ai/rss.xml}
   - name: rss:openai
@@ -63,6 +66,8 @@ sources:
   - name: rss:latent-space
     kind: rss
     family: meta
+    # AINews round-ups are recaps; the feed's interviews and essays are not.
+    recap_title: '^\s*\[AINews\]'
     params: {url: https://www.latent.space/feed}
   - name: rss:import-ai
     kind: rss

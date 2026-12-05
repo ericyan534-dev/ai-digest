@@ -222,6 +222,7 @@ class EventsView:
 
     async def stages(self, *, start: datetime, end: datetime) -> dict[str, list[Candidate]]:
         relevant = "AND f.relevant "
+        # Any membership counts, a recap's link to an event included: the item was placed.
         in_event = "AND EXISTS (SELECT 1 FROM event_items ei WHERE ei.item_id = i.id) "
         return {
             "relevant": await self._items(start, end, relevant),

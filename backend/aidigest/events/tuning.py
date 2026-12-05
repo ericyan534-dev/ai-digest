@@ -57,3 +57,28 @@ EXTRACT_MAX_ATTEMPTS = 3
 # centred cosine of at least MERGE_COSINE and a shared entity, are put to the model.
 MERGE_COSINE = 0.70
 MERGE_MAX_DAYS = 7
+
+# Assignment runs that may leave one item unassigned before it opens its own event
+# by rule without asking the model again.
+MAX_ASSIGN_ATTEMPTS = 2
+
+# Grouping-quality sampling: each quota is split between the boundary (the pairs
+# most likely to be wrong) and a uniform random draw. No event contributes more
+# than PAIR_EVENT_CAP pairs to the boundary stratum; the uniform one has no cap.
+# Boundary cross pairs come from each item's PAIR_CROSS_NEIGHBOURS most similar
+# items in other events. The labeller sees the first PAIR_TEXT_CHARS characters
+# of each item's text.
+PAIR_EVENT_CAP = 3
+PAIR_CROSS_NEIGHBOURS = 5
+PAIR_TEXT_CHARS = 600
+# Random draws tried per wanted uniform cross pair before giving up.
+PAIR_UNIFORM_TRIES = 50
+
+# A second new-event band: moderate similarity with nothing in common (no shared
+# entity, at most this much word overlap) is a different story, not a question.
+NEW_COSINE_NO_OVERLAP = 0.45
+NEW_MAX_LEXICAL_NO_OVERLAP = 0.05
+
+# The attach band also needs evidence beyond the vector: more than one shared
+# entity, or at least this much word overlap. Otherwise the model decides.
+ATTACH_MIN_LEXICAL = 0.15

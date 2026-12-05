@@ -91,15 +91,40 @@ async def facts_without_embedding(
 
 async def failed_attempts(repo: Repo, item_ids: list[str]) -> dict[str, int]:
     """How many failed fact extractions are recorded for each item (absent: none)."""
-    if not item_ids:
+    return await decision_counts(repo, item_ids, stage="facts", verdict="failed")
+
+
+async def decision_counts(
+    repo: Repo,
+    subjects: list[str],
+    *,
+    stage: str,
+    verdict: str,
+    except_reason: str | None = None,
+) -> dict[str, int]:
+    """How many decisions with ``stage`` and ``verdict`` each subject has (absent:
+    none), leaving out those whose detail ``reason`` is ``except_reason``."""
+    if not subjects:
         return {}
     rows = await _fetch(
         repo,
         "SELECT subject, count(*) AS n FROM decisions "
-        "WHERE stage = 'facts' AND verdict = 'failed' AND subject = ANY(%s) GROUP BY subject",
-        [item_ids],
+        "WHERE stage = %s AND verdict = %s AND subject = ANY(%s) "
+        "AND COALESCE(detail->>'reason', '') IS DISTINCT FROM %s GROUP BY subject",
+        [stage, verdict, subjects, except_reason],
     )
     return {r["subject"]: int(r["n"]) for r in rows}
+
+
+async def latest_decision(repo: Repo, subject: str, *, stage: str) -> Decision | None:
+    """The most recent decision about ``subject`` at ``stage``."""
+    rows = await _fetch(
+        repo,
+        "SELECT run_id, stage, subject, verdict, detail FROM decisions "
+        "WHERE stage = %s AND subject = %s ORDER BY id DESC LIMIT 1",
+        [stage, subject],
+    )
+    return Decision.model_validate(rows[0]) if rows else None
 
 
 async def facts_without_event(
@@ -188,14 +213,25 @@ async def create_event(
 
 
 async def attach_item(
-    repo: Repo, event_id: str, item_id: str, role: Role, *, keys: list[str]
+    repo: Repo,
+    event_id: str,
+    item_id: str,
+    role: Role,
+    *,
+    keys: list[str],
+    added_at: datetime | None = None,
 ) -> bool:
-    """Add an item to an event; False when it was already a member."""
+    """Add an item to an event; False when it was already a member.
+
+    ``added_at`` (default now) is the time the membership counts from; the event's
+    ``last_update_at`` is the latest of these.
+    """
     async with repo.connection() as conn:
         cur = await conn.execute(
-            "INSERT INTO event_items (event_id, item_id, role) VALUES (%s, %s, %s) "
+            "INSERT INTO event_items (event_id, item_id, role, added_at) "
+            "VALUES (%s, %s, %s, COALESCE(%s, now())) "
             "ON CONFLICT (event_id, item_id) DO NOTHING",
-            (event_id, item_id, role),
+            (event_id, item_id, role, added_at),
         )
         if cur.rowcount == 0:
             return False
@@ -230,6 +266,35 @@ async def resolve_open_event(repo: Repo, event_id: str) -> Event:
     return event
 
 
+async def resolve_open_events(repo: Repo, event_ids: list[str]) -> dict[str, Event]:
+    """``resolve_open_event`` for many ids, one query per step along merge chains.
+
+    Raises LookupError when any id does not resolve to an open event.
+    """
+    wanted = list(dict.fromkeys(event_ids))
+    current = {i: i for i in wanted}  # requested id -> id reached so far
+    out: dict[str, Event] = {}
+    for _ in range(tuning.MAX_MERGE_HOPS + 1):
+        pending = sorted({current[i] for i in wanted if i not in out})
+        if not pending:
+            return out
+        rows = await _fetch(repo, "SELECT * FROM events WHERE id = ANY(%s)", [pending])
+        found = {r["id"]: _row_to_event(r) for r in rows}
+        for i in wanted:
+            if i in out:
+                continue
+            event = found.get(current[i])
+            if event is None:
+                raise LookupError(f"event {i} does not resolve to an open event")
+            if event.status == "open":
+                out[i] = event
+            elif event.merged_into is None:
+                raise LookupError(f"event {i} does not resolve to an open event")
+            else:
+                current[i] = event.merged_into
+    raise LookupError("merge chain too long")
+
+
 async def active_events(repo: Repo, *, since: datetime) -> list[Event]:
     """Open events updated since ``since``, most recently updated first."""
     rows = await _fetch(
@@ -246,17 +311,23 @@ async def event_for_keys(repo: Repo, keys: list[str]) -> str | None:
 
     A ``link:`` key matches the event key with the same suffix.
     """
-    lookup = [k.removeprefix(_LINK_PREFIX) for k in keys]
+    matches = await event_key_matches(repo, keys)
+    return matches[0][1] if matches else None
+
+
+async def event_key_matches(repo: Repo, keys: list[str]) -> list[tuple[str, str]]:
+    """(key as given, event id) for each of ``keys`` that an event holds, in the
+    order given. A ``link:`` key matches the event key with the same suffix."""
+    lookup = {k: k.removeprefix(_LINK_PREFIX) for k in dict.fromkeys(keys)}
     if not lookup:
-        return None
+        return []
     rows = await _fetch(
-        repo, "SELECT key, event_id FROM event_keys WHERE key = ANY(%s)", [lookup]
+        repo,
+        "SELECT key, event_id FROM event_keys WHERE key = ANY(%s)",
+        [sorted(set(lookup.values()))],
     )
-    found = {r["key"]: r["event_id"] for r in rows}
-    for key in lookup:
-        if key in found:
-            return str(found[key])
-    return None
+    found = {r["key"]: str(r["event_id"]) for r in rows}
+    return [(k, found[bare]) for k, bare in lookup.items() if bare in found]
 
 
 async def events_for_item(repo: Repo, item_id: str) -> list[str]:
@@ -333,10 +404,64 @@ async def merge_events(repo: Repo, keep_id: str, drop_id: str) -> Event:
             "n_sources = 0 WHERE id = %s",
             (keep_id, drop_id),
         )
+        # One primary per event: keep the earliest-published primary member and
+        # demote the others (typically the dropped event's primary) to reports.
+        await conn.execute(
+            """
+            UPDATE event_items SET role = 'report'
+            WHERE event_id = %(keep)s AND role = 'primary' AND item_id <> (
+                SELECT ei.item_id FROM event_items ei JOIN items i ON i.id = ei.item_id
+                WHERE ei.event_id = %(keep)s AND ei.role = 'primary'
+                ORDER BY i.published_at, ei.added_at, ei.item_id LIMIT 1
+            )
+            """,
+            {"keep": keep_id},
+        )
         return await _refresh(conn, keep_id)
 
 
 # -------------------------------------------------------------- decisions
+async def decisions_for_stage(repo: Repo, *, stage: str) -> list[Decision]:
+    """Every decision at ``stage``, oldest first."""
+    rows = await _fetch(
+        repo,
+        "SELECT run_id, stage, subject, verdict, detail FROM decisions "
+        "WHERE stage = %s ORDER BY id",
+        [stage],
+    )
+    return [Decision.model_validate(r) for r in rows]
+
+
+async def event_sources(repo: Repo, event_ids: list[str]) -> dict[str, set[str]]:
+    """The sources of each event's non-recap members (events without any are absent)."""
+    if not event_ids:
+        return {}
+    rows = await _fetch(
+        repo,
+        "SELECT DISTINCT ei.event_id, i.source FROM event_items ei "
+        "JOIN items i ON i.id = ei.item_id "
+        "WHERE ei.event_id = ANY(%s) AND ei.role <> 'recap'",
+        [event_ids],
+    )
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(r["event_id"], set()).add(r["source"])
+    return out
+
+
+async def core_member_counts(repo: Repo, event_ids: list[str]) -> dict[str, int]:
+    """Each event's number of members that are not recaps (absent: none)."""
+    if not event_ids:
+        return {}
+    rows = await _fetch(
+        repo,
+        "SELECT event_id, count(*) AS n FROM event_items "
+        "WHERE event_id = ANY(%s) AND role <> 'recap' GROUP BY event_id",
+        [event_ids],
+    )
+    return {r["event_id"]: int(r["n"]) for r in rows}
+
+
 async def log_decision(repo: Repo, decision: Decision) -> None:
     from psycopg.types.json import Jsonb
 
@@ -397,20 +522,26 @@ async def _refresh(conn: AsyncConnection, event_id: str) -> Event:
             (event_id,),
         )
         members = await cur.fetchall()
-        if members:
+        # A recap's facts describe its newsletter's lead story, not this event, and
+        # linking one is not news about the event: recaps count towards n_items
+        # only, never the event's sources, entities, embedding, recency or primary.
+        core = [m for m in members if m["role"] != "recap"]
+        await cur.execute(
+            "UPDATE events SET n_items = %s, n_sources = %s WHERE id = %s",
+            (len(members), len({m["source"] for m in core}), event_id),
+        )
+        if core:
             await cur.execute(
                 """
-                UPDATE events SET n_items = %s, n_sources = %s, entities = %s,
-                    last_update_at = %s, embedding = %s, primary_item_id = %s
+                UPDATE events SET entities = %s, last_update_at = %s, embedding = %s,
+                    primary_item_id = %s
                 WHERE id = %s
                 """,
                 (
-                    len(members),
-                    len({m["source"] for m in members if m["role"] != "recap"}),
-                    _top_entities(members),
-                    max(m["added_at"] for m in members),
-                    _vec(_mean_embedding(members)),
-                    _primary(members),
+                    _top_entities(core),
+                    max(m["added_at"] for m in core),
+                    _vec(_mean_embedding(core)),
+                    _primary(core),
                     event_id,
                 ),
             )

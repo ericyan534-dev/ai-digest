@@ -67,7 +67,7 @@ Output:
 
 {"items": [
   {"n": 1, "relevant": true, "kind": "report", "event_type": "model_release", "what": "Nimbus Labs released the weights of Strato-3, a 12B reasoning model, under an Apache licence.", "entities": ["Nimbus Labs", "Strato-3"], "event_date": "2026-03-03", "topic": "models"},
-  {"n": 2, "relevant": false, "kind": "discussion", "event_type": "other", "what": "Sourdough starters die easily unless they are stored correctly.", "entities": [], "event_date": null, "topic": "other"}
+  {"n": 2, "relevant": false, "kind": "discussion", "event_type": "other", "what": "How to store a sourdough starter so that it survives.", "entities": [], "event_date": null, "topic": "other"}
 ]}
 
 # Items

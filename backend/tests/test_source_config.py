@@ -131,3 +131,36 @@ async def test_migration_adds_item_columns_and_tables(repo: Repo) -> None:
             "select to_regclass('public.item_metrics'), to_regclass('public.item_discussions')"
         )
         assert all(await cur.fetchone())  # type: ignore[misc]
+
+
+def test_recap_title_marks_round_up_posts(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "sources:\n"
+        "  - name: rss:mixed\n    kind: rss\n    family: meta\n"
+        "    recap_title: '^\\s*\\[Roundup\\]'\n    params: {url: https://example.com/feed}\n",
+    )
+    spec = load_sources(path)[0]
+    assert spec.is_recap_title("[Roundup] Everything this week")
+    assert spec.is_recap_title("  [roundup] lower case")
+    assert not spec.is_recap_title("An interview about [Roundup]")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    other = load_sources(_write(plain, "sources:\n  - {name: a, kind: hn, family: community}\n"))
+    assert other[0].recap_title is None and not other[0].is_recap_title("[Roundup] x")
+
+
+def test_invalid_recap_title_names_the_entry(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "sources:\n  - name: rss:broken\n    kind: rss\n    family: meta\n"
+        "    recap_title: '[unclosed'\n    params: {url: https://example.com/feed}\n",
+    )
+    with pytest.raises(SourceConfigError, match="rss:broken.*recap_title"):
+        load_sources(path)
+
+
+def test_ainews_arrives_through_latent_space() -> None:
+    latent = source_by_name("rss:latent-space")
+    assert latent is not None and latent.is_recap_title("[AINews] A quiet day")
+    assert source_by_name("smol.ai").enabled is False  # type: ignore[union-attr]

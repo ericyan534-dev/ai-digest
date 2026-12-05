@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from datetime import UTC, date, datetime
 
 _TOKEN = re.compile(r"[^\W_]{3,}")
@@ -48,6 +48,37 @@ def norm_entity(s: str) -> str:
     return " ".join(words)
 
 
+def entity_keys(name: str) -> frozenset[str]:
+    """The forms under which an entity name matches another, all with spaces and
+    hyphens removed: the normalised form (case, accents and punctuation folded, a
+    trailing company suffix dropped, so "Acme Inc." is "acme") and the full form (so
+    the "AI" of "Open AI" is kept and it matches "OpenAI"). Empty for a name that
+    folds to nothing."""
+    normalised = norm_entity(name).replace(" ", "")
+    full = "".join(c for c in _fold(name) if c.isalnum())
+    return frozenset(k for k in (normalised, full) if k)
+
+
+def entity_key_sets(names: Iterable[str]) -> list[frozenset[str]]:
+    """``entity_keys`` of each name, without names that fold to nothing or repeat."""
+    return list(dict.fromkeys(k for name in names if (k := entity_keys(name))))
+
+
+def shared_entity_count(a: list[frozenset[str]], b: list[frozenset[str]]) -> int:
+    """How many entities two lists given as ``entity_key_sets`` have in common, two
+    names counting as the same entity when they share a key."""
+    return min(sum(1 for x in a if any(x & y for y in b)), len(a), len(b))
+
+
+def entity_overlap(a: list[frozenset[str]], b: list[frozenset[str]]) -> float:
+    """Jaccard overlap of two entity lists given as ``entity_key_sets``, two names
+    counting as the same entity when they share a key; 0.0 when both are empty."""
+    if not a and not b:
+        return 0.0
+    matched = shared_entity_count(a, b)
+    return matched / (len(a) + len(b) - matched)
+
+
 def jaccard(a: Collection[str], b: Collection[str]) -> float:
     """Intersection over union of two collections; 0.0 when both are empty."""
     sa, sb = set(a), set(b)
@@ -56,7 +87,9 @@ def jaccard(a: Collection[str], b: Collection[str]) -> float:
 
 
 def utc_date(moment: datetime) -> date:
-    """The UTC calendar date of ``moment``, whatever timezone it carries."""
+    """The UTC calendar date of ``moment``; a naive datetime is taken as UTC."""
+    if moment.tzinfo is None:
+        return moment.date()
     return moment.astimezone(UTC).date()
 
 

@@ -7,6 +7,8 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
+import httpx
+
 from aidigest.llm.base import GenerationResult, JsonSchema, Message, ThinkingLevel
 
 # A stage's script: a fixed reply, a list of replies used in turn, or a function of
@@ -105,3 +107,11 @@ class FakeLLM:
 
     async def judge(self, *, candidates: list[str], rubric: dict, context: str = "") -> dict:
         raise NotImplementedError
+
+
+def http_status_error(status: int) -> httpx.HTTPStatusError:
+    """The error the model client raises for an HTTP ``status`` reply."""
+    request = httpx.Request("POST", "https://model.example/v1")
+    return httpx.HTTPStatusError(
+        f"HTTP {status}", request=request, response=httpx.Response(status, request=request)
+    )

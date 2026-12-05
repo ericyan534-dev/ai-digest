@@ -221,3 +221,85 @@ def test_entities_that_normalise_to_nothing_never_match() -> None:
     event = _event("ev_a", entities=["..."])
     ranked = rank_candidates(_facts(entities=["!!"]), _item(), [event], {}, mean=None)
     assert ranked[0].signals.entities == 0.0
+
+
+def _reference(signals: list, top_n: int) -> list[tuple[str, Fraction]]:
+    """Exact fusion over every event, written out plainly."""
+    def ranks(values: list, descending: bool) -> list[int]:
+        present = sorted({v for v in values if v is not None}, reverse=descending)
+        position, rank_of = 1, {}
+        for v in present:
+            rank_of[v] = position
+            position += sum(1 for x in values if x == v)
+        return [position if v is None else rank_of[v] for v in values]
+
+    cols = [
+        ranks([s.cosine for _, s in signals], True),
+        ranks([s.lexical for _, s in signals], True),
+        ranks([s.entities for _, s in signals], True),
+        ranks([s.days_apart for _, s in signals], False),
+    ]
+    fused = [sum((Fraction(1, tuning.RRF_K + c[i]) for c in cols), Fraction(0))
+             for i in range(len(signals))]  # fmt: skip
+    order = sorted(
+        range(len(signals)),
+        key=lambda i: (-fused[i],
+                       -(signals[i][1].cosine if signals[i][1].cosine is not None else -1e9),
+                       signals[i][0].id),
+    )  # fmt: skip
+    return [(signals[i][0].id, fused[i]) for i in order[:top_n]]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_ranking_many_tied_events_matches_exact_fusion(seed: int) -> None:
+    import random
+
+    rng = random.Random(seed)
+    words = ["widget", "gizmo", "launch", "model", "chip", "bill"]
+    basis = [[1.0 if j == k else 0.0 for j in range(8)] for k in range(4)]
+    events = [
+        _event(
+            f"ev_{n:03d}",
+            title=" ".join(rng.sample(words, 2)),
+            entities=rng.sample(["Acme", "Beta", "Gamma"], rng.randint(0, 2)),
+            embedding=rng.choice(basis + [None]),
+            event_date=DAY - timedelta(days=rng.randint(0, 3)),
+        )
+        for n in range(120)
+    ]
+    facts = _facts(what="Acme launch widget", entities=["Acme"], embedding=basis[0])
+    everything = rank_candidates(facts, _item(), events, {}, mean=None, top_n=len(events))
+    expected = _reference([(c.event, c.signals) for c in everything], 5)
+    got = rank_candidates(facts, _item(), events, {}, mean=None, top_n=5)
+    assert [(c.event.id, c.fused) for c in got] == [(i, float(f)) for i, f in expected]
+
+
+def test_an_index_updated_in_place_ranks_like_a_fresh_one() -> None:
+    from aidigest.events.candidates import EventIndex
+
+    events = [_event(f"ev_{n}", embedding=[1.0, float(n), 0.0]) for n in range(5)]
+    facts = _facts(what="", embedding=[1.0, 2.0, 0.0])
+    index = EventIndex(events, {}, mean=[0.1, 0.1, 0.1])
+    changed = events[3].model_copy(update={"embedding": [1.0, 2.0, 0.0], "title": "widget"})
+    index.put(changed, "")
+    fresh = rank_candidates(
+        facts, _item(), events[:3] + [changed] + events[4:], {}, mean=[0.1, 0.1, 0.1]
+    )
+    assert index.rank(facts, _item()) == fresh
+    assert fresh[0].event.id == "ev_3"
+
+
+def test_entity_matching_ignores_spacing_hyphens_case_and_suffixes() -> None:
+    from aidigest.events.text import entity_key_sets, entity_overlap
+
+    def overlap(a: list[str], b: list[str]) -> float:
+        return entity_overlap(entity_key_sets(a), entity_key_sets(b))
+
+    assert overlap(["OpenAI"], ["Open AI"]) == 1.0
+    assert overlap(["Deep-Mind"], ["deepmind"]) == 1.0
+    assert overlap(["Acme Inc."], ["Acme"]) == 1.0
+    assert overlap(["Café Labs"], ["cafe"]) == 1.0
+    assert overlap(["OpenAI", "Widget"], ["Open AI"]) == 0.5
+    assert overlap(["OpenAI"], ["Anthropic"]) == 0.0
+    assert overlap([], []) == 0.0
+    assert overlap(["!!!"], ["!!!"]) == 0.0

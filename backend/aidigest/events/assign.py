@@ -1,16 +1,20 @@
 """Attach each item to the event it reports, or open a new one.
 
 Rules apply in order: irrelevant items and items already placed are left alone;
-shared identity keys attach directly; recaps only ever link by key; confidence
-bands on the top candidate attach or open without the model; anything between
-is put to the model, with one retry before the item is left unassigned.
+recaps only ever link, through any shared identity key; an exact own key of an
+event close in time attaches directly, and any other key match promotes that
+event to the head of the model's candidate list. Confidence bands on the best
+match by similarity attach or open without the model (opening also needs every
+promoted event to look unrelated). Anything between is put to the model, with
+one retry; an item left unassigned on ``MAX_ASSIGN_ATTEMPTS`` runs opens its own
+event by rule. A paper from a paper listing never reaches the bands or the model:
+it attaches only through an exact own key, otherwise it opens its own event.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast, get_args
@@ -20,11 +24,16 @@ from pydantic import BaseModel
 
 from aidigest.db.repo import Repo
 from aidigest.events import store, tuning
-from aidigest.events.candidates import Candidate, corpus_mean, rank_candidates
+from aidigest.events.candidates import Candidate, EventIndex, corpus_mean, rank_candidates
+from aidigest.events.facts import PAPER_SOURCES
 from aidigest.events.models import Decision, Event, ItemFacts, ItemKind, Role, new_event_id
 from aidigest.events.prompts import EVENT_ASSIGN, load_prompt
-from aidigest.events.text import defuse_tags, utc_date
+from aidigest.events.text import defuse_tags, entity_key_sets, shared_entity_count, utc_date
+from aidigest.ingest._health import note_error
+from aidigest.ingest.config import source_by_name
+from aidigest.ingest.identity import with_identity
 from aidigest.llm.base import LLMClient
+from aidigest.llm.errors import is_transient
 from aidigest.llm.ledger import current_run_id, run_scope
 from aidigest.models import Item
 
@@ -36,6 +45,10 @@ RETRY_STAGE = "event_assign_retry"
 Verdict = Literal["attached", "new", "follow_up", "recap_linked", "skipped", "unassigned"]
 By = Literal["key", "band", "model", "rule"]
 ModelVerdict = Literal["same", "follow_up", "separate", "unsure"]
+
+# Own identity keys that name exactly one page, paper or DOI. Repository and
+# model keys (gh:, hf:) are shared by every release of the thing they name.
+EXACT_KEY_PREFIXES: tuple[str, ...] = ("url:", "arxiv:", "doi:")
 
 # Kinds that speak for the event itself rather than about it.
 PRIMARY_KINDS: frozenset[str] = frozenset({"announcement", "paper", "release_notes"})
@@ -86,13 +99,26 @@ async def assign_item(
     events: list[Event],
     event_text: dict[str, str],
     mean: list[float] | None,
+    index: EventIndex | None = None,
 ) -> Outcome:
-    """Place one item and record the decision."""
+    """Place one item and record the decision.
+
+    A recap that still matches no key is logged only when that is news: the first
+    time, or when its previous outcome was different.
+    """
+    if not item.identity_keys:
+        # Items stored before identity keys existed have none; compute them as ingest
+        # would, for this decision only (nothing is written back to the item).
+        item = with_identity(item)
     detail: dict[str, Any] = {}
     outcome = await _decide(
         repo, item, facts, llm=llm, events=events, event_text=event_text, mean=mean,
-        detail=detail,
+        index=index, detail=detail,
     )  # fmt: skip
+    if detail.get("reason") == "recap_no_key":
+        last = await store.latest_decision(repo, item.id, stage="assign")
+        if last is not None and last.detail.get("reason") == "recap_no_key":
+            return outcome
     await store.log_decision(
         repo,
         Decision(
@@ -106,6 +132,11 @@ async def assign_item(
     return outcome
 
 
+def _is_exact(key: str) -> bool:
+    """An own key naming exactly one page, paper or DOI (not a repository or model)."""
+    return key.startswith(EXACT_KEY_PREFIXES)
+
+
 async def _decide(
     repo: Repo,
     item: Item,
@@ -115,51 +146,113 @@ async def _decide(
     events: list[Event],
     event_text: dict[str, str],
     mean: list[float] | None,
+    index: EventIndex | None,
     detail: dict[str, Any],
 ) -> Outcome:
-    def out(verdict: Verdict, event_id: str | None, by: By) -> Outcome:
+    def out(verdict: Verdict, event_id: str | None, by: By, reason: str = "") -> Outcome:
+        if reason:
+            detail["reason"] = reason
         return Outcome(item_id=item.id, verdict=verdict, event_id=event_id, by=by)
 
     if not facts.relevant:
-        return out("skipped", None, "rule")
+        return out("skipped", None, "rule", "irrelevant")
     for event_id, role in await store.item_events(repo, item.id):
         if role != "recap":
-            return out("attached", event_id, "key")
+            return out("attached", event_id, "key", "already_member")
 
-    matched = await store.event_for_keys(repo, item.identity_keys)
-    if matched is not None:
-        if facts.kind == "recap":
-            target = await store.resolve_open_event(repo, matched)
-            await store.attach_item(repo, target.id, item.id, "recap", keys=[])
-            return out("recap_linked", target.id, "key")
-        return out("attached", await _attach(repo, matched, item, facts), "key")
+    matches = await store.event_key_matches(repo, item.identity_keys)
     if facts.kind == "recap":
-        return out("skipped", None, "rule")
+        # Recaps link through any shared key and never open events or reach the model.
+        if not matches:
+            return out("skipped", None, "rule", "recap_no_key")
+        key, matched = matches[0]
+        target = await store.resolve_open_event(repo, matched)
+        await store.attach_item(repo, target.id, item.id, "recap", keys=[])
+        detail["key"] = key
+        return out("recap_linked", target.id, "key")
 
-    candidates = rank_candidates(facts, item, events, event_text, mean=mean)
+    # Only an exact own key of an event close in time attaches outright. A link to
+    # another story, a repository or model key, or an old event only promotes that
+    # event: it is listed first for the model, but does not decide the bands.
+    promoted: list[Event] = []
+    promoted_keys: list[str] = []
+    resolved = await store.resolve_open_events(repo, [m for _, m in matches])
+    for key, matched in matches:
+        event = resolved[matched]
+        if _is_exact(key):
+            # A paper's exact key names that paper whatever the date: a later version
+            # or a late listing is still the same paper.
+            near = rank_candidates(facts, item, [event], {}, mean=mean, max_days=None)
+            in_window = bool(near) and near[0].signals.days_apart <= tuning.MAX_DAYS_APART
+            if in_window or _rule_stream(item, facts) is not None:
+                detail["key"] = key
+                # A late listing of an old paper is not news about it: the event's
+                # last update stays where it was.
+                quiet = None if in_window else event.last_update_at
+                attached = await _attach(repo, event.id, item, facts, added_at=quiet)
+                return out("attached", attached, "key")
+        if all(e.id != event.id for e in promoted):
+            promoted.append(event)
+            promoted_keys.append(key)
+
+    stream = _rule_stream(item, facts)
+    if stream is not None:
+        # Papers from paper listings and releases from release feeds are each their
+        # own event unless they share an exact key with one (the same paper from
+        # another listing). Neighbouring papers, or consecutive builds of one
+        # repository, look alike without being one occurrence, so neither the bands
+        # nor the model judge them, and they are never candidates for each other.
+        return out("new", await _open(repo, item, facts, parent=None), "rule", stream)
+
+    text = event_text
+    ranked = (index or EventIndex(events, event_text, mean=mean)).rank(facts, item)
+    promoted_candidates: list[Candidate] = []
+    if promoted:
+        text = {**event_text, **await store.primary_whats(repo, [e.id for e in promoted])}
+        promoted_candidates = rank_candidates(
+            facts, item, promoted, text, mean=mean, max_days=None, top_n=len(promoted)
+        )
+        detail["promoted_by_key"] = promoted_keys
+    # Promoted events lead the model's list, the strongest first, but leave room so
+    # the best match by similarity is always offered too.
+    offered = promoted_candidates[: max(0, tuning.CANDIDATE_TOP_N - 2)]
+    offered_ids = {c.event.id for c in offered}
+    candidates = (offered + [c for c in ranked if c.event.id not in offered_ids])[
+        : tuning.CANDIDATE_TOP_N
+    ]
     detail["candidates"] = [
         {"id": c.event.id, **asdict(c.signals), "fused": c.fused} for c in candidates
     ]
-    top = candidates[0].signals if candidates else None
-    if top is None or (
-        (top.cosine is None or top.cosine < tuning.NEW_COSINE)
-        and top.entities < tuning.NEW_MAX_OVERLAP
-        and top.lexical < tuning.NEW_MAX_OVERLAP
-    ):
+
+    # The bands judge the best match by similarity. Opening without the model also
+    # needs every promoted event to look unrelated.
+    best = ranked[0] if ranked else None
+    if best is not None:
+        detail["best"] = {"id": best.event.id, **asdict(best.signals), "fused": best.fused}
+    if best is not None and _attach_band(best):
+        skipped = await _band_objection(repo, item, facts, best)
+        if skipped is None:
+            return out("attached", await _attach(repo, best.event.id, item, facts), "band")
+        # Similar enough to attach, but the model decides; say why.
+        detail["reason"] = detail["band_skipped"] = skipped
+    if (best is None or _new_band(best)) and all(_new_band(c) for c in promoted_candidates):
         return out("new", await _open(repo, item, facts, parent=None), "band")
-    if (
-        top.cosine is not None
-        and top.cosine >= tuning.ATTACH_COSINE
-        and top.entities > 0
-        and top.days_apart <= tuning.ATTACH_MAX_DAYS
-    ):
-        return out("attached", await _attach(repo, candidates[0].event.id, item, facts), "band")
+
+    # Runs on which the model could not be reached at all do not count.
+    unassigned = await store.decision_counts(
+        repo, [item.id], stage="assign", verdict="unassigned", except_reason="transient"
+    )
+    if unassigned.get(item.id, 0) >= tuning.MAX_ASSIGN_ATTEMPTS:
+        # A wrong split can be merged later; an item left out is never seen.
+        detail["unassigned_before"] = unassigned[item.id]
+        return out("new", await _open(repo, item, facts, parent=None), "rule", "retries_exhausted")
 
     attempts: list[dict[str, Any]] = []
     detail["model"] = attempts
-    choice = await _ask_model(item, facts, candidates, event_text, llm=llm, attempts=attempts)
+    choice = await _ask_model(item, facts, candidates, text, llm=llm, attempts=attempts)
     if choice is None:
-        return out("unassigned", None, "model")
+        unreached = all(a.get("transient") for a in attempts)
+        return out("unassigned", None, "model", "transient" if unreached else "")
     verdict, chosen = choice
     if verdict == "same" and chosen is not None:
         return out("attached", await _attach(repo, chosen.event.id, item, facts), "model")
@@ -169,13 +262,81 @@ async def _decide(
     return out("new", await _open(repo, item, facts, parent=None), "model")
 
 
-async def _attach(repo: Repo, event_id: str, item: Item, facts: ItemFacts) -> str:
+def _attach_band(c: Candidate) -> bool:
+    s = c.signals
+    return (
+        s.cosine is not None
+        and s.cosine >= tuning.ATTACH_COSINE
+        and s.entities > 0
+        and s.days_apart <= tuning.ATTACH_MAX_DAYS
+    )
+
+
+def _new_band(c: Candidate) -> bool:
+    """Unrelated enough to open a new event without the model: low similarity with
+    little overlap, or moderate similarity with nothing at all in common."""
+    s = c.signals
+    low = (
+        (s.cosine is None or s.cosine < tuning.NEW_COSINE)
+        and s.entities < tuning.NEW_MAX_OVERLAP
+        and s.lexical < tuning.NEW_MAX_OVERLAP
+    )
+    disjoint = (
+        (s.cosine is None or s.cosine < tuning.NEW_COSINE_NO_OVERLAP)
+        and s.entities == 0
+        and s.lexical <= tuning.NEW_MAX_LEXICAL_NO_OVERLAP
+    )
+    return low or disjoint
+
+
+def _rule_stream(item: Item, facts: ItemFacts) -> str | None:
+    """``"paper"`` for a paper from a paper listing, ``"release"`` for an item from a
+    release feed, else None. Posts about a paper or a release are neither."""
+    if facts.kind == "paper" and item.source in PAPER_SOURCES:
+        return "paper"
+    spec = source_by_name(item.source)
+    if spec is not None and spec.kind == "github_releases":
+        return "release"
+    return None
+
+
+async def _band_objection(
+    repo: Repo, item: Item, facts: ItemFacts, best: Candidate
+) -> str | None:
+    """Why the attach band should not decide this pair, or None when it may.
+
+    ``same_source``: the event already holds a non-recap item from the item's own
+    source; one publisher rarely reports one event twice, and its title-only items
+    read alike ("Acme introduced X", "Acme introduced Y"). ``thin_overlap``: besides
+    the vector, the two share at most one entity name and few words.
+    """
+    sources = await store.event_sources(repo, [best.event.id])
+    if item.source in sources.get(best.event.id, set()):
+        return "same_source"
+    shared = shared_entity_count(
+        entity_key_sets(facts.entities), entity_key_sets(best.event.entities)
+    )
+    if shared <= 1 and best.signals.lexical < tuning.ATTACH_MIN_LEXICAL:
+        return "thin_overlap"
+    return None
+
+
+async def _attach(
+    repo: Repo,
+    event_id: str,
+    item: Item,
+    facts: ItemFacts,
+    *,
+    added_at: datetime | None = None,
+) -> str:
     """Add the item to the open event behind ``event_id``; returns that event's id."""
     event = await store.resolve_open_event(repo, event_id)
     role = role_for(facts.kind, first=False)
     if facts.kind in PRIMARY_KINDS and not await _has_primary_kind(repo, event):
         role = "primary"
-    await store.attach_item(repo, event.id, item.id, role, keys=item.identity_keys)
+    await store.attach_item(
+        repo, event.id, item.id, role, keys=item.identity_keys, added_at=added_at
+    )
     return event.id
 
 
@@ -215,10 +376,21 @@ async def _ask_model(
     llm: LLMClient,
     attempts: list[dict[str, Any]],
 ) -> tuple[ModelVerdict, Candidate | None] | None:
-    """A usable verdict from the model, asking twice at most; None when neither is."""
+    """A usable verdict from the model, asking twice at most; None when neither is.
+
+    A transient call failure counts as an unusable reply; any other error is raised.
+    """
     prompt = _prompt(item, facts, candidates, event_text)
     for stage in (STAGE, RETRY_STAGE):
-        result = await llm.generate_detailed(prompt, stage=stage, json_schema=_SCHEMA)
+        try:
+            result = await llm.generate_detailed(prompt, stage=stage, json_schema=_SCHEMA)
+        except Exception as exc:
+            if not is_transient(exc):
+                raise
+            note_error(exc)
+            logger.warning("%s call for %s failed: %r", stage, item.id, exc)
+            attempts.append({"stage": stage, "error": repr(exc), "transient": True})
+            continue
         try:
             verdict, number = _parse(result.text, len(candidates))
         except AssignReplyError as exc:
@@ -310,24 +482,27 @@ async def assign_pending(
 async def _assign_all(
     repo: Repo, *, llm: LLMClient, since: datetime, limit: int
 ) -> dict[str, int]:
+    counts: dict[str, int] = dict.fromkeys(get_args(Verdict), 0)
     pending = await store.facts_without_event(repo, since=since, limit=limit)
     if not pending:
-        return {}
+        return counts
     window = datetime.now(UTC) - timedelta(days=tuning.MEAN_WINDOW_DAYS)
     mean = corpus_mean(await store.fact_embeddings_since(repo, since=window))
-    counts: Counter[str] = Counter()
     events: list[Event] = []
     event_text: dict[str, str] = {}
+    index = EventIndex([], {}, mean=mean)
     for i, (item, facts) in enumerate(pending):
         if i % tuning.ASSIGN_RELOAD_EVERY == 0:
             events, event_text = await _load_events(repo)
+            index = EventIndex(events, event_text, mean=mean)
         outcome = await assign_item(
-            repo, item, facts, llm=llm, events=events, event_text=event_text, mean=mean
-        )
+            repo, item, facts, llm=llm, events=events, event_text=event_text, mean=mean,
+            index=index,
+        )  # fmt: skip
         counts[outcome.verdict] += 1
         if outcome.event_id is not None:
-            await _remember(repo, outcome.event_id, events, event_text)
-    return dict(counts)
+            await _remember(repo, outcome.event_id, events, event_text, index)
+    return counts
 
 
 async def _load_events(repo: Repo) -> tuple[list[Event], dict[str, str]]:
@@ -337,14 +512,19 @@ async def _load_events(repo: Repo) -> tuple[list[Event], dict[str, str]]:
 
 
 async def _remember(
-    repo: Repo, event_id: str, events: list[Event], event_text: dict[str, str]
+    repo: Repo,
+    event_id: str,
+    events: list[Event],
+    event_text: dict[str, str],
+    index: EventIndex,
 ) -> None:
-    """Bring an event just created or changed into the in-memory candidate list."""
+    """Bring an event just created or changed into the in-memory candidates."""
     event = await store.get_event(repo, event_id)
     if event is None:
         return
     events[:] = [e for e in events if e.id != event_id] + [event]
     event_text.update(await store.primary_whats(repo, [event_id]))
+    index.put(event, event_text.get(event_id, ""))
 
 
 __all__ = [

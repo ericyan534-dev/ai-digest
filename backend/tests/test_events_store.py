@@ -143,7 +143,7 @@ async def test_refresh_event_aggregates_members(repo: Repo) -> None:
         [
             _facts("r", entities=["Acme", "Other"], embedding=_unit(0)),
             _facts("p", entities=["Acme", "Widget 2"], embedding=_unit(1)),
-            _facts("d1", entities=["Widget 2", "Acme"], embedding=None),
+            _facts("d1", entities=["Widget 2", "Acme"], embedding=_unit(2)),
             _facts("d2", entities=[f"E{i}" for i in range(15)], embedding=None),
         ],
     )
@@ -157,19 +157,25 @@ async def test_refresh_event_aggregates_members(repo: Repo) -> None:
             "UPDATE event_items SET added_at = %s WHERE event_id = %s AND item_id = 'd2'",
             (latest, ev.id),
         )
+        # A recap linked later still does not make the event recent.
+        await conn.execute(
+            "UPDATE event_items SET added_at = %s WHERE event_id = %s AND item_id = 'r'",
+            (latest + timedelta(days=1), ev.id),
+        )
 
     out = await store.refresh_event(repo, ev.id)
     assert out.n_items == 4
-    # The recap's source is not counted; hn counts once.
+    # The recap counts as an item only: not its source, entities, embedding or time.
     assert out.n_sources == 2
     assert out.entities[:2] == ["Acme", "Widget 2"]
-    assert len(out.entities) == 12
+    assert len(out.entities) == 12 and "Other" not in out.entities
     assert out.primary_item_id == "p"
     assert out.last_update_at == latest
     assert out.embedding is not None
     half = 1 / math.sqrt(2)
-    assert out.embedding[0] == pytest.approx(half, abs=1e-6)
+    assert out.embedding[0] == 0.0
     assert out.embedding[1] == pytest.approx(half, abs=1e-6)
+    assert out.embedding[2] == pytest.approx(half, abs=1e-6)
     assert sum(x * x for x in out.embedding) == pytest.approx(1.0, abs=1e-5)
     assert await store.get_event(repo, ev.id) == out
 
@@ -273,3 +279,48 @@ async def test_decisions_log(repo: Repo) -> None:
     assert latest[0].detail == {"score": 0.4} and latest[0].run_id == "r1"
     only = await store.recent_decisions(repo, stage="facts", limit=10)
     assert only == [Decision(stage="facts", subject="i1", verdict="failed")]
+
+
+@pytest.mark.db
+async def test_recap_is_never_primary(repo: Repo) -> None:
+    await repo.upsert_items([_item("rec", source="newsletter", hours=-9), _item("rep", hours=0)])
+    ev = await store.create_event(repo, _event(), item_id="rep", role="report", keys=[])
+    before = await store.get_event(repo, ev.id)
+    assert await store.attach_item(repo, ev.id, "rec", "recap", keys=[])
+    after = await store.get_event(repo, ev.id)
+    assert before is not None and after is not None
+    assert after.primary_item_id == "rep"
+    assert after.last_update_at == before.last_update_at
+    assert after.n_items == 2 and after.n_sources == 1
+
+
+@pytest.mark.db
+async def test_resolve_open_event_follows_merges_and_rejects_broken_chains(repo: Repo) -> None:
+    await repo.upsert_items([_item("a"), _item("b")])
+    keep = await store.create_event(repo, _event(), item_id="a", role="primary", keys=[])
+    drop = await store.create_event(repo, _event(), item_id="b", role="primary", keys=[])
+    await store.merge_events(repo, keep.id, drop.id)
+    assert (await store.resolve_open_event(repo, drop.id)).id == keep.id
+    async with repo.connection() as conn:
+        await conn.execute(
+            "UPDATE events SET merged_into = 'ev_missing00000' WHERE id = %s", (drop.id,)
+        )
+    with pytest.raises(LookupError):
+        await store.resolve_open_event(repo, drop.id)
+    with pytest.raises(LookupError):
+        await store.resolve_open_event(repo, "ev_nonexistent0")
+
+
+@pytest.mark.db
+async def test_resolve_open_events_in_bulk(repo: Repo) -> None:
+    await repo.upsert_items([_item("a"), _item("b"), _item("c")])
+    a = await store.create_event(repo, _event(), item_id="a", role="primary", keys=[])
+    b = await store.create_event(repo, _event(), item_id="b", role="primary", keys=[])
+    c = await store.create_event(repo, _event(), item_id="c", role="primary", keys=[])
+    await store.merge_events(repo, b.id, c.id)
+    await store.merge_events(repo, a.id, b.id)
+    got = await store.resolve_open_events(repo, [c.id, a.id, b.id, c.id])
+    assert {k: v.id for k, v in got.items()} == {c.id: a.id, a.id: a.id, b.id: a.id}
+    assert await store.resolve_open_events(repo, []) == {}
+    with pytest.raises(LookupError):
+        await store.resolve_open_events(repo, [a.id, "ev_nonexistent0"])

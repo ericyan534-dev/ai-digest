@@ -9,12 +9,13 @@ max_quote_chars for what may be reproduced in a published digest).
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from aidigest.models import Family
 
@@ -61,6 +62,28 @@ class SourceSpec(BaseModel):
     max_quote_chars: int = 280
     terms: str = ""
     params: dict[str, Any] = {}
+    # A regular expression (matched case-insensitively at the start of the title)
+    # marking the round-up posts of a source that also publishes other writing.
+    recap_title: str | None = None
+
+    @field_validator("recap_title")
+    @classmethod
+    def _valid_pattern(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                _compiled(value)
+            except re.error as exc:
+                raise ValueError(f"not a valid regular expression: {exc}") from exc
+        return value
+
+    def is_recap_title(self, title: str) -> bool:
+        """True when ``title`` is one of this source's round-up posts."""
+        return self.recap_title is not None and bool(_compiled(self.recap_title).match(title))
+
+
+@lru_cache(maxsize=64)
+def _compiled(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.IGNORECASE)
 
 
 def _parse(raw: object, path: Path) -> list[SourceSpec]:

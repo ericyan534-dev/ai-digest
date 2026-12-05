@@ -22,6 +22,7 @@ from aidigest.ingest._health import note_error
 from aidigest.ingest._util import is_ai_relevant
 from aidigest.ingest.config import source_by_name
 from aidigest.llm.base import LLMClient
+from aidigest.llm.errors import is_transient
 from aidigest.llm.ledger import current_run_id
 from aidigest.models import Family, Item
 from aidigest.process._signals import engagement_score
@@ -86,7 +87,7 @@ def rule_facts(item: Item) -> ItemFacts | None:
             method="rule",
         )
     spec = source_by_name(item.source)
-    if spec is not None and spec.aggregator:
+    if spec is not None and (spec.aggregator or spec.is_recap_title(item.title)):
         return ItemFacts(item_id=item.id, relevant=True, kind="recap", method="rule")
     if (
         item.family is Family.COMMUNITY
@@ -102,26 +103,57 @@ async def extract_batch(items: list[Item], *, llm: LLMClient) -> list[ItemFacts]
     """Model-read facts for ``items``; items that cannot be read are left out.
 
     The batch is asked once. Items the reply leaves out, or every item when the
-    reply is unusable, are asked again one at a time.
+    reply is unusable, are asked again one at a time. A failed call for the whole
+    batch is raised; a transient failure asking for one item leaves it out.
     """
+    facts, _ = await _extract(items, llm=llm)
+    return facts
+
+
+async def _extract(items: list[Item], *, llm: LLMClient) -> tuple[list[ItemFacts], set[str]]:
+    """``extract_batch``, also returning the ids of items whose single-item call
+    failed transiently (not read, and not a failure of the item)."""
+    unreached: set[str] = set()
     try:
         found = await _ask(items, llm=llm)
     except FactsError as exc:
         note_error(exc)
         logger.warning("item_extract reply for %d item(s) unusable: %s", len(items), exc)
+        if len(items) == 1:
+            return [], unreached
         found = {}
     out = list(found.values())
     if len(items) == 1:
-        return out
+        if not out:
+            _no_facts(items[0])
+        return out, unreached
     for item in items:
         if item.id in found:
             continue
         try:
-            out.extend((await _ask([item], llm=llm)).values())
+            single = await _ask([item], llm=llm)
         except FactsError as exc:
             note_error(exc)
             logger.warning("item_extract reply for %s unusable: %s", item.id, exc)
-    return out
+            continue
+        except Exception as exc:
+            if not is_transient(exc):
+                raise
+            note_error(exc)
+            logger.warning("item_extract call for %s failed: %r", item.id, exc)
+            unreached.add(item.id)
+            continue
+        if not single:
+            _no_facts(item)
+        out.extend(single.values())
+    return out, unreached
+
+
+def _no_facts(item: Item) -> None:
+    """Leave a trace for a readable reply that still gave nothing usable for ``item``."""
+    message = f"item_extract reply gave no usable facts for {item.id}"
+    note_error(message)
+    logger.warning(message)
 
 
 async def _ask(items: list[Item], *, llm: LLMClient) -> dict[str, ItemFacts]:
@@ -224,8 +256,8 @@ async def embed_facts(
     """Facts with embeddings of ``"<what> | <title>"`` (the title alone when there is
     no ``what``) added for the relevant ones.
 
-    A failed embedding call leaves that batch's facts without embeddings; the
-    next ``extract_pending`` run embeds them again.
+    A transient embedding failure leaves that batch's facts without embeddings;
+    the next ``extract_pending`` run embeds them again. Other errors are raised.
     """
     by_id = {f.item_id: f for f in facts}
     todo = [f for f in facts if f.relevant and f.item_id in items_by_id]
@@ -235,6 +267,8 @@ async def embed_facts(
         try:
             vectors = await llm.embed(texts, task_type="CLUSTERING")
         except Exception as exc:
+            if not is_transient(exc):
+                raise
             note_error(exc)
             logger.warning("embedding %d facts failed: %s", len(batch), exc)
             continue
@@ -267,17 +301,25 @@ async def extract_pending(
 ) -> dict[str, int]:
     """Read every item published since ``since`` that has no facts yet.
 
-    First, relevant facts stored without an embedding are embedded again. Facts
+    First, relevant facts stored without an embedding are embedded again (up to
+    ``limit`` of them, on top of up to ``limit`` new items). Facts
     are stored batch by batch. An item the model cannot read gets a ``failed``
     decision and no facts, so a later run tries it again; after
-    ``EXTRACT_MAX_ATTEMPTS`` failures it is stored as irrelevant with a
-    ``gave_up`` decision. When a batch raises, the other batches finish and are
+    ``EXTRACT_MAX_ATTEMPTS`` failures it is stored as irrelevant with
+    ``method="gave_up"`` and a ``gave_up`` decision. When a batch raises, the other batches finish and are
     stored before the error is re-raised.
 
-    Returns counts: ``rule``, ``llm``, ``failed``, ``gave_up`` and
-    ``embed_failed`` (relevant facts left without an embedding).
+    A batch whose model call fails transiently (``llm.errors.is_transient``) is
+    skipped: its items stay pending for the next run and the failure does not count
+    towards their attempts.
+
+    Returns counts: ``rule``, ``llm``, ``failed``, ``gave_up``, ``embed_failed``
+    (relevant facts left without an embedding) and ``transient`` (items left for
+    the next run because the model could not be reached).
     """
-    counts = {"rule": 0, "llm": 0, "failed": 0, "gave_up": 0, "embed_failed": 0}
+    counts = {
+        "rule": 0, "llm": 0, "failed": 0, "gave_up": 0, "embed_failed": 0, "transient": 0,
+    }  # fmt: skip
     run_id = current_run_id()
 
     unembedded = await store.facts_without_embedding(repo, since=since, limit=limit)
@@ -306,8 +348,14 @@ async def extract_pending(
     attempts = await store.failed_attempts(repo, [it.id for it in pending])
 
     async def give_up(item: Item) -> None:
+        failures = attempts.get(item.id, 0)
+        message = f"item_extract gave up on {item.id} after {failures} failed attempts"
+        note_error(message)
+        logger.warning(message)
+        # Stored as irrelevant so it stops costing calls; method "gave_up" keeps these
+        # rows apart from real rule decisions, so they can be found and reset.
         await store.save_facts(
-            repo, [ItemFacts(item_id=item.id, relevant=False, kind="other", method="rule")]
+            repo, [ItemFacts(item_id=item.id, relevant=False, kind="other", method="gave_up")]
         )
         await store.log_decision(
             repo,
@@ -332,7 +380,15 @@ async def extract_pending(
 
     async def run(batch: list[Item]) -> None:
         async with gate:
-            got = await extract_batch(batch, llm=llm)
+            try:
+                got, unreached = await _extract(batch, llm=llm)
+            except Exception as exc:
+                if not is_transient(exc):
+                    raise
+                note_error(exc)
+                logger.warning("item_extract call for %d item(s) failed: %r", len(batch), exc)
+                counts["transient"] += len(batch)
+                return
             if got:
                 got = await embed_facts(got, by_id, llm=llm)
                 await store.save_facts(repo, got)
@@ -341,6 +397,9 @@ async def extract_pending(
             done = {f.item_id for f in got}
             for item in batch:
                 if item.id in done:
+                    continue
+                if item.id in unreached:
+                    counts["transient"] += 1
                     continue
                 counts["failed"] += 1
                 attempts[item.id] = attempts.get(item.id, 0) + 1
@@ -363,6 +422,8 @@ async def extract_pending(
         return_exceptions=True,
     )
     unexpected = [o for o in outcomes if isinstance(o, BaseException)]
+    for extra in unexpected[1:]:
+        logger.error("item_extract batch also failed: %r", extra)
     if unexpected:
         raise unexpected[0]
     return counts
