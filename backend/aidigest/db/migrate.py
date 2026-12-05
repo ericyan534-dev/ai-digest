@@ -1,4 +1,4 @@
-"""Idempotent schema migration: apply db/schema.sql.
+"""Idempotent schema migration: apply db/schema.sql, then db/migrations/*.sql.
 
 The schema is written with ``CREATE ... IF NOT EXISTS`` everywhere, so applying
 it repeatedly is safe. This module is the canonical entrypoint used by
@@ -13,11 +13,12 @@ from aidigest.db.repo import Repo
 
 
 async def migrate(dsn: str | None = None) -> None:
-    """Connect and apply schema.sql once (idempotent)."""
+    """Connect, apply schema.sql, then any unapplied migrations (idempotent)."""
     repo = Repo(dsn)
     await repo.connect()
     try:
         await repo.init_schema()
+        await repo.apply_migrations()
     finally:
         await repo.close()
 

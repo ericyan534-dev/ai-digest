@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -46,6 +48,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 logger = logging.getLogger("aidigest.db")
 
 _SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
+_MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 
 # Retry budget for Repo.connect() against a transient network/timeout error
 # talking to a remote managed Postgres (see connect()). Mirrors the house
@@ -76,6 +79,10 @@ class Repo:
     def __init__(self, dsn: str | None = None) -> None:
         self._dsn = dsn or get_settings().database_url
         self._pool: AsyncConnectionPool | None = None
+
+    @property
+    def dsn(self) -> str:
+        return self._dsn
 
     # ------------------------------------------------------------- lifecycle
     async def connect(self) -> None:
@@ -163,6 +170,38 @@ class Repo:
         if self._pool is None:
             raise RuntimeError("Repo is not connected; call await repo.connect() first.")
         return self._pool
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[AsyncConnection]:
+        """Yield a pooled connection (commits on clean exit, rolls back on error)."""
+        async with self._require_pool().connection() as conn:
+            yield conn
+
+    async def apply_migrations(self) -> list[str]:
+        """Apply unrecorded ``db/migrations/*.sql`` files in filename order.
+
+        Each file runs in its own transaction together with its bookkeeping row.
+        Returns the stems applied by this call.
+        """
+        async with self.connection() as conn:
+            await conn.execute(
+                "CREATE TABLE IF NOT EXISTS schema_migrations ("
+                "version TEXT PRIMARY KEY, "
+                "applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
+            )
+            cur = await conn.execute("SELECT version FROM schema_migrations")
+            done = {row[0] for row in await cur.fetchall()}
+        applied: list[str] = []
+        for path in sorted(_MIGRATIONS_DIR.glob("*.sql")):
+            if path.stem in done:
+                continue
+            async with self.connection() as conn:
+                await conn.execute(path.read_text(encoding="utf-8"))  # type: ignore[arg-type]
+                await conn.execute(
+                    "INSERT INTO schema_migrations (version) VALUES (%s)", (path.stem,)
+                )
+            applied.append(path.stem)
+        return applied
 
     async def init_schema(self) -> None:
         """Apply db/schema.sql idempotently (all statements are CREATE ... IF NOT EXISTS)."""

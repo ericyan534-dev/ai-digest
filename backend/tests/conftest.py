@@ -21,7 +21,10 @@ no-op for the callers under test.
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -46,6 +49,11 @@ for _secret in (
     os.environ[_secret] = ""
 
 from aidigest.config import Settings  # noqa: E402
+from aidigest.devdb import (  # noqa: E402
+    RemoteDatabaseRefused,
+    database_name_for_checkout,
+    require_local_test_db,
+)
 from aidigest.eval.golden import golden_items, load_golden  # noqa: E402
 from aidigest.llm.mock import MockLLMClient  # noqa: E402
 from aidigest.models import (  # noqa: E402
@@ -54,6 +62,9 @@ from aidigest.models import (  # noqa: E402
     Item,
     Story,
 )
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from aidigest.db.repo import Repo
 
 EMBED_DIM = 1536
 
@@ -598,3 +609,88 @@ def sample_weekly(now: datetime):
                      "personal_fit": 4.3, "honesty": 5.0},
         created_at=now,
     )
+
+
+# --------------------------------------------------------------------------- #
+# Real-Postgres fixtures (tests marked ``db``; skip when the server is down)
+# --------------------------------------------------------------------------- #
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def test_dsn() -> str:
+    """``AIDIGEST_TEST_DATABASE_URL``, else a per-checkout database on the local server."""
+    explicit = os.environ.get("AIDIGEST_TEST_DATABASE_URL")
+    if explicit:
+        return explicit
+    return (
+        "postgresql://aidigest:aidigest@127.0.0.1:54329/" + database_name_for_checkout(_REPO_ROOT)
+    )
+
+
+async def _ensure_database(dsn: str) -> None:
+    """Create the test database if absent (via the server's ``postgres`` database)."""
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    info = conninfo_to_dict(dsn)
+    dbname = str(info["dbname"])
+    admin = make_conninfo(dsn, dbname="postgres")
+    async with await psycopg.AsyncConnection.connect(
+        admin, autocommit=True, connect_timeout=3
+    ) as conn:
+        cur = await conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (dbname,))
+        if await cur.fetchone() is None:
+            await conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
+
+
+async def migrated_empty_repo(dsn: str) -> AsyncIterator[Repo]:
+    """Yield a connected ``Repo`` on a migrated, emptied database at ``dsn``.
+
+    Refuses (fails) a non-local DSN whatever AIDIGEST_ALLOW_REMOTE_DB says, since
+    it truncates every table. An unreachable server skips, unless the DSN was set
+    explicitly via AIDIGEST_TEST_DATABASE_URL, in which case it fails so a
+    misconfigured CI service cannot pass silently.
+    """
+    import psycopg
+    from psycopg import sql
+
+    from aidigest.db.repo import Repo
+
+    try:
+        require_local_test_db(dsn)
+    except RemoteDatabaseRefused as exc:
+        pytest.fail(str(exc), pytrace=False)
+    try:
+        await _ensure_database(dsn)
+    except psycopg.OperationalError as exc:
+        msg = f"test database unreachable: {type(exc).__name__}"
+        if os.environ.get("AIDIGEST_TEST_DATABASE_URL"):
+            pytest.fail(msg, pytrace=False)
+        pytest.skip(msg)
+    r = Repo(dsn)
+    await r.connect()
+    try:
+        await r.init_schema()
+        await r.apply_migrations()
+        async with r.connection() as conn:
+            cur = await conn.execute(
+                "SELECT tablename FROM pg_tables "
+                "WHERE schemaname = 'public' AND tablename <> 'schema_migrations'"
+            )
+            tables = [row[0] for row in await cur.fetchall()]
+            if tables:
+                names = sql.SQL(", ").join(sql.Identifier("public", t) for t in tables)
+                await conn.execute(sql.SQL("TRUNCATE {} RESTART IDENTITY CASCADE").format(names))
+        yield r
+    finally:
+        await r.close()
+
+
+@pytest.fixture
+async def repo(test_dsn: str) -> AsyncIterator[Repo]:
+    """A connected real ``Repo`` on a migrated, emptied test database."""
+    async for r in migrated_empty_repo(test_dsn):
+        yield r
