@@ -95,6 +95,42 @@ async def items_needing_full_text(repo: Repo, ids: list[str]) -> list[Item]:
     return [it for it in items if it.id in untried]
 
 
+async def backfill_identity_keys(
+    repo: Repo, *, batch: int = 1000, dry_run: bool = False
+) -> tuple[int, int]:
+    """Compute identity keys and links for stored items that have none.
+
+    Walks items with empty `identity_keys` in id order, `batch` at a time. Returns
+    (items examined, items given keys); with `dry_run` the second count is what
+    would be written and nothing is. Items that yield no keys are left as they are,
+    and items that already have keys are never touched, so a re-run does nothing.
+    """
+    examined = updated = 0
+    last = ""
+    while True:
+        async with repo.connection() as conn:
+            cur = await conn.execute(
+                "SELECT id FROM items WHERE identity_keys = '{}' AND id > %s ORDER BY id LIMIT %s",
+                (last, batch),
+            )
+            ids = [r[0] for r in await cur.fetchall()]
+        if not ids:
+            return examined, updated
+        last = ids[-1]
+        examined += len(ids)
+        keyed = [it for it in map(with_identity, await repo.get_items_by_ids(ids)) if it.identity_keys]
+        updated += len(keyed)
+        if dry_run or not keyed:
+            continue
+        async with repo.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.executemany(
+                    "UPDATE items SET identity_keys = %s, links = %s "
+                    "WHERE id = %s AND identity_keys = '{}'",
+                    [(it.identity_keys, it.links, it.id) for it in keyed],
+                )
+
+
 async def ids_needing_discussion(
     repo: Repo, ids: list[str], *, now: datetime, max_age: timedelta
 ) -> set[str]:
@@ -111,6 +147,7 @@ async def ids_needing_discussion(
 
 
 __all__ = [
+    "backfill_identity_keys",
     "ids_needing_discussion",
     "items_needing_full_text",
     "record_metrics",

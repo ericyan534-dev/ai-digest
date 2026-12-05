@@ -136,3 +136,11 @@ def test_report_shows_enabled_sources_with_no_history_as_never_run(
     assert [line.split()[0] for line in lines] == ["hn", "rss:new"]
     assert lines[1].endswith("last=never run")
     assert script.report_lines([], now=now, hours=24) == []
+
+
+def test_report_shows_run_details() -> None:
+    now = datetime.now(UTC)
+    run = SourceRun(source="hn", started_at=now - timedelta(hours=1), duration_ms=1, status="ok",
+                    http_status=None, error=None, items_fetched=3, detail={"old_pages_skipped": 2})
+    [line, *_] = script.report_lines([run], now=now, hours=24)
+    assert line.endswith("old_pages_skipped=2")

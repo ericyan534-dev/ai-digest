@@ -1,0 +1,1 @@
+ALTER TABLE source_runs ADD COLUMN IF NOT EXISTS detail JSONB NOT NULL DEFAULT '{}'::jsonb;

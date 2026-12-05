@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 Status = Literal["ok", "partial", "empty", "error"]
 _MAX_ERROR_CHARS = 300
@@ -33,6 +33,7 @@ class SourceRun(BaseModel):
     error: str | None
     items_fetched: int
     items_new: int = 0
+    detail: dict[str, int] = Field(default_factory=dict)  # adapter-specific counts
 
 
 @dataclass
@@ -40,7 +41,8 @@ class Collector:
     error: str | None = None
     http_status: int | None = None
     count: int = field(default=0)
-    known: int = field(default=0)  # entries seen that were already stored, so not returned
+    known: int = field(default=0)  # entries seen but not returned (stored, or out of range)
+    detail: dict[str, int] = field(default_factory=dict)
 
 
 _CURRENT: ContextVar[Collector | None] = ContextVar("source_run_collector", default=None)
@@ -75,6 +77,13 @@ def note_known(count: int) -> None:
         collector.known += count
 
 
+def note_detail(key: str, count: int) -> None:
+    """Add to a named count recorded with the run (e.g. pages skipped as old)."""
+    collector = _CURRENT.get()
+    if collector is not None:
+        collector.detail[key] = collector.detail.get(key, 0) + count
+
+
 @contextmanager
 def collecting() -> Iterator[Collector]:
     """Scope in which :func:`note_error` records into the yielded collector."""
@@ -94,4 +103,4 @@ def status_for(*, items: int, errored: bool, raised: bool) -> Status:
     return "error" if errored else "empty"
 
 
-__all__ = ["Collector", "SourceRun", "Status", "collecting", "note_error", "note_known", "status_for"]
+__all__ = ["Collector", "SourceRun", "Status", "collecting", "note_detail", "note_error", "note_known", "status_for"]

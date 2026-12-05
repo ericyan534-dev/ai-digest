@@ -12,13 +12,14 @@ import html
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 
 import httpx
 
-from aidigest.ingest._health import note_error, note_known
+from aidigest.ingest._health import note_detail, note_error, note_known
 from aidigest.ingest._util import after, log, parse_dt
 from aidigest.ingest.base import fetch_text, make_async_client
+from aidigest.ingest.pagedate import page_date
 from aidigest.models import Family, Item, content_hash
 
 MAX_TITLES_PER_RUN = 15
@@ -52,6 +53,7 @@ class SitemapAdapter:
         include: str,
         exclude: str | None = None,
         known_ids: Callable[[list[str]], Awaitable[set[str]]] | None = None,
+        store_old: Callable[[list[Item]], Awaitable[None]] | None = None,
     ) -> None:
         self.name = name
         self.family = family
@@ -60,6 +62,8 @@ class SitemapAdapter:
         self.exclude = re.compile(exclude) if exclude else None
         # Which of these item ids are already stored; those pages are not fetched again.
         self.known_ids = known_ids
+        # Where to keep pages that turn out to be old, so they are known next time.
+        self.store_old = store_old
 
     async def _entries(
         self, client: httpx.AsyncClient, url: str, *, follow_index: bool
@@ -86,7 +90,14 @@ class SitemapAdapter:
             for u in root.findall("{*}url")
         ]
 
-    async def _title(self, client: httpx.AsyncClient, url: str) -> str | None:
+    async def _page(
+        self, client: httpx.AsyncClient, url: str, now: datetime
+    ) -> tuple[str, datetime | None, str | None] | None:
+        """(title, the page's own publication date, where it came from), or None.
+
+        An implausible stated date (before 2015, or in the future) is dropped and
+        counted as `bad_dates`; the caller then falls back to the sitemap's lastmod.
+        """
         try:
             page = await fetch_text(url, client=client)
         except Exception as exc:
@@ -101,7 +112,10 @@ class SitemapAdapter:
         if _INTERSTITIAL.match(title):
             note_error(f"{url}: got an interstitial page ({title!r}), not the article")
             return None
-        return title
+        stated = await page_date(page, now=now)
+        if stated.bad:
+            note_detail("bad_dates", 1)
+        return title, stated.date, stated.source
 
     # One sitemap fetch covers any range.
     single_range = True
@@ -110,7 +124,7 @@ class SitemapAdapter:
         return await self._collect(since, None, MAX_TITLES_PER_RUN, skip_known=True)
 
     async def fetch_range(self, start: datetime, end: datetime) -> list[Item]:
-        """Pages last modified in [start, end)."""
+        """Pages published in [start, end) (by their own date, else their lastmod)."""
         return await self._collect(start, end, MAX_TITLES_PER_BACKFILL, report_truncation=True)
 
     async def _collect(
@@ -130,7 +144,6 @@ class SitemapAdapter:
                     for loc, mod in entries
                     if mod is not None
                     and after(mod, since)
-                    and (until is None or mod < until)
                     and self.include.search(loc)
                     and not (self.exclude and self.exclude.search(loc))
                 ),
@@ -147,23 +160,55 @@ class SitemapAdapter:
                 note_error(f"{self.name}: {len(fresh)} pages in range, keeping the newest {limit}")
             fresh = fresh[:limit]
             gate = asyncio.Semaphore(TITLE_CONCURRENCY)
+            now = datetime.now(UTC)
 
-            async def title(loc: str) -> str | None:
+            async def page(loc: str) -> tuple[str, datetime | None, str | None] | None:
                 async with gate:
-                    return await self._title(client, loc)
+                    return await self._page(client, loc, now)
 
-            titles = await asyncio.gather(*(title(loc) for loc, _ in fresh))
-        return [
-            Item.create(
+            pages = await asyncio.gather(*(page(loc) for loc, _ in fresh))
+        items: list[Item] = []
+        old_items: list[Item] = []
+        for (loc, lastmod), fetched in zip(fresh, pages, strict=True):
+            if fetched is None:
+                continue
+            title, own_date, date_source = fetched
+            published = own_date or lastmod
+            if until is not None and published >= until:
+                continue  # recent, but after the range: a later window's page
+            old = not after(published, since)
+            item = Item.create(
                 source=self.name,
                 family=self.family,
                 title=title,
                 url=loc,
-                published_at=mod,
+                published_at=published,
+                raw={
+                    "lastmod": lastmod.isoformat(),
+                    "date_source": date_source or "lastmod",
+                    **({"old_page": True} if old else {}),
+                },
             )
-            for (loc, mod), title in zip(fresh, titles, strict=True)
-            if title
-        ]
+            if old:
+                # Merely modified. Stored with the publication date as its fetch time too,
+                # so nothing that windows by fetch time mistakes it for news.
+                old_items.append(item.model_copy(update={"fetched_at": published}))
+            else:
+                items.append(item)
+        if old_items:
+            note_known(len(old_items))
+            note_detail("old_pages_skipped", len(old_items))
+            await self._remember_old(old_items)
+        return items
+
+    async def _remember_old(self, old_items: list[Item]) -> None:
+        if self.store_old is None:
+            return
+        try:
+            await self.store_old(old_items)
+        except Exception as exc:
+            log.warning("could not store old pages: %s", exc)
+            note_error(exc)
 
 
 __all__ = ["SitemapAdapter"]

@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from psycopg.types.json import Jsonb
+
 from aidigest.ingest._health import SourceRun
 
 if TYPE_CHECKING:
@@ -26,6 +28,7 @@ async def record_source_runs(repo: Repo, run_id: str, runs: list[SourceRun]) -> 
             r.error,
             r.items_fetched,
             r.items_new,
+            Jsonb(r.detail),
         )
         for r in runs
     ]
@@ -34,8 +37,8 @@ async def record_source_runs(repo: Repo, run_id: str, runs: list[SourceRun]) -> 
             await cur.executemany(
                 """
                 INSERT INTO source_runs (run_id, source, started_at, duration_ms, status,
-                                         http_status, error, items_fetched, items_new)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                         http_status, error, items_fetched, items_new, detail)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 rows,
             )
@@ -47,7 +50,7 @@ async def recent_source_runs(repo: Repo, *, since: datetime) -> list[SourceRun]:
         cur = await conn.execute(
             """
             SELECT source, started_at, duration_ms, status, http_status, error,
-                   items_fetched, items_new
+                   items_fetched, items_new, detail
             FROM source_runs WHERE started_at >= %s ORDER BY started_at, id
             """,
             (since,),
@@ -63,6 +66,7 @@ async def recent_source_runs(repo: Repo, *, since: datetime) -> list[SourceRun]:
             error=r[5],
             items_fetched=r[6],
             items_new=r[7],
+            detail=r[8] or {},
         )
         for r in rows
     ]

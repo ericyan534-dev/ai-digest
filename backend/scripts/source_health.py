@@ -50,8 +50,13 @@ def report_lines(runs: list[SourceRun], *, now: datetime, hours: int) -> list[st
         last = by_source[source][-1]
         fetched = sum(r.items_fetched for r in recent)
         median = daily_median(history, now=now)
+        extra = "".join(
+            f" {key}={sum(r.detail.get(key, 0) for r in recent)}"
+            for key in sorted({k for r in recent for k in r.detail})
+        )
         lines.append(
-            f"{source:<24} last={last.status:<7} items_{hours}h={fetched:<5} daily_median={median:g}"
+            f"{source:<24} last={last.status:<7} items_{hours}h={fetched:<5} "
+            f"daily_median={median:g}{extra}"
         )
     if by_source:
         # An enabled source with no history at all is shown, not alerted on.

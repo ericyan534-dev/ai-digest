@@ -46,6 +46,13 @@ async def _stored_ids(ids: list[str]) -> set[str]:
     return await existing_item_ids(await get_repo(), ids)
 
 
+async def _store_items(items: list[Item]) -> None:
+    from aidigest.db.repo import get_repo
+    from aidigest.ingest.identity import with_identity
+
+    await (await get_repo()).insert_missing_items([with_identity(it) for it in items])
+
+
 def _sitemap(spec: SourceSpec) -> Adapter:
     return SitemapAdapter(
         name=spec.name,
@@ -54,6 +61,7 @@ def _sitemap(spec: SourceSpec) -> Adapter:
         include=spec.params["include"],
         exclude=spec.params.get("exclude"),
         known_ids=_stored_ids,
+        store_old=_store_items,
     )
 
 
@@ -147,6 +155,7 @@ async def _run_one(adapter: Adapter, since: datetime) -> tuple[list[Item], Sourc
         http_status=collector.http_status,
         error=collector.error,
         items_fetched=len(items) + collector.known,
+        detail=dict(collector.detail),
     )
     return items, run
 

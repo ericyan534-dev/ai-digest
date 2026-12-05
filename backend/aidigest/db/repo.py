@@ -244,6 +244,27 @@ class Repo:
                     await cur.execute(sql, _jsonify(_rows.item_to_params(item)))
         return len(items)
 
+    async def insert_missing_items(self, items: list[Item]) -> int:
+        """Insert items that are not stored yet; an existing row is never changed."""
+        if not items:
+            return 0
+        sql = """
+            INSERT INTO items (id, source, family, url, title, author, published_at,
+                               fetched_at, raw_text, embedding, metrics, raw,
+                               full_text, identity_keys, links)
+            VALUES (%(id)s, %(source)s, %(family)s, %(url)s, %(title)s, %(author)s,
+                    %(published_at)s, %(fetched_at)s, %(raw_text)s, %(embedding)s,
+                    %(metrics)s, %(raw)s, %(full_text)s, %(identity_keys)s, %(links)s)
+            ON CONFLICT (id) DO NOTHING
+        """
+        written = 0
+        async with self._require_pool().connection() as conn:
+            async with conn.cursor() as cur:
+                for item in items:
+                    await cur.execute(sql, _jsonify(_rows.item_to_params(item)))
+                    written += cur.rowcount
+        return written
+
     async def get_items_since(
         self, since: datetime, *, family: Family | None = None
     ) -> list[Item]:

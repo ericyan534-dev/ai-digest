@@ -114,7 +114,7 @@ def test_range_capable_adapters_satisfy_the_protocol() -> None:
         assert isinstance(adapter, RangeAdapter)
 
 
-async def test_sitemap_range_keeps_only_pages_modified_inside_it(httpx_mock: HTTPXMock) -> None:
+async def test_sitemap_range_keeps_only_pages_dated_inside_it(httpx_mock: HTTPXMock) -> None:
     urls = "".join(
         f"<url><loc>https://example.com/news/{n}</loc><lastmod>{m}</lastmod></url>"
         for n, m in (("in", "2026-12-02T09:00:00Z"), ("later", "2026-12-09T09:00:00Z"), ("earlier", "2026-11-01T09:00:00Z"))
@@ -124,6 +124,8 @@ async def test_sitemap_range_keeps_only_pages_modified_inside_it(httpx_mock: HTT
         text=f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>',
     )
     httpx_mock.add_response(url="https://example.com/news/in", text="<title>Inside</title>")
+    # Touched after the range and undated: its lastmod stands in for its date, so it is out.
+    httpx_mock.add_response(url="https://example.com/news/later", text="<title>Later</title>")
     adapter = SitemapAdapter(
         name="s", family=Family.INDUSTRY, sitemap_url="https://example.com/sitemap.xml",
         include=r"/news/",

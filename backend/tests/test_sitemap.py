@@ -218,3 +218,192 @@ async def test_a_run_where_every_page_is_already_stored_reports_ok_with_nothing_
     assert items == []
     assert (runs[0].status, runs[0].items_fetched, runs[0].items_new) == ("ok", 3, 0)
     assert [r.url.path for r in httpx_mock.get_requests()] == ["/sitemap.xml"]  # no title fetched
+
+
+def _dated_page(published: str | None, how: str = "meta", title: str = "Dated") -> str:
+    if published is None:
+        return f"<html><head><title>{title}</title></head></html>"
+    head = {
+        "meta": f'<meta property="article:published_time" content="{published}"/>',
+        "jsonld": f'<script type="application/ld+json">{{"datePublished":"{published}"}}</script>',
+        "time": "",
+    }[how]
+    body = f'<time datetime="{published}">d</time>' if how == "time" else ""
+    return f"<html><head><title>{title}</title>{head}</head><body>{body}</body></html>"
+
+
+@pytest.mark.parametrize("how", ["meta", "jsonld", "time"])
+async def test_items_are_dated_by_the_page_not_the_sitemap(httpx_mock: HTTPXMock, how: str) -> None:
+    httpx_mock.add_response(
+        url="https://example.com/sitemap.xml",
+        text=_urlset(("https://example.com/news/a", "2026-12-04T00:00:00Z")),
+    )
+    httpx_mock.add_response(
+        url="https://example.com/news/a", text=_dated_page("2026-12-02T00:00:00.000Z", how)
+    )
+    [item] = await _adapter().fetch(SINCE)
+    assert item.published_at == datetime(2026, 12, 2, tzinfo=UTC)
+    assert item.raw == {"lastmod": "2026-12-04T00:00:00+00:00", "date_source": how}
+
+
+async def test_an_old_page_with_a_fresh_lastmod_is_skipped_and_counted(
+    httpx_mock: HTTPXMock,
+) -> None:
+    from aidigest.ingest.registry import ingest_with_report
+
+    httpx_mock.add_response(
+        url="https://example.com/sitemap.xml",
+        text=_urlset(
+            ("https://example.com/news/old", "2026-12-04T00:00:00Z"),
+            ("https://example.com/news/new", "2026-12-03T00:00:00Z"),
+        ),
+    )
+    httpx_mock.add_response(url="https://example.com/news/old", text=_dated_page("2023-05-11T00:00:00Z", title="Old"))
+    httpx_mock.add_response(url="https://example.com/news/new", text=_dated_page("2026-12-02T00:00:00Z", title="New"))
+    items, runs = await ingest_with_report(SINCE, adapters=[_adapter()])
+    assert [i.title for i in items] == ["New"]
+    assert runs[0].detail == {"old_pages_skipped": 1}
+    assert runs[0].items_fetched == 2 and runs[0].status == "ok"
+
+
+async def test_a_run_with_only_old_pages_is_ok_not_empty(httpx_mock: HTTPXMock) -> None:
+    from aidigest.ingest.registry import ingest_with_report
+
+    httpx_mock.add_response(
+        url="https://example.com/sitemap.xml",
+        text=_urlset(("https://example.com/news/old", "2026-12-04T00:00:00Z")),
+    )
+    httpx_mock.add_response(url="https://example.com/news/old", text=_dated_page("2023-05-11T00:00:00Z"))
+    items, runs = await ingest_with_report(SINCE, adapters=[_adapter()])
+    assert items == [] and runs[0].status == "ok" and runs[0].items_new == 0
+
+
+async def test_a_page_with_no_date_keeps_its_lastmod(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="https://example.com/sitemap.xml",
+        text=_urlset(("https://example.com/news/a", "2026-12-04T09:00:00Z")),
+    )
+    httpx_mock.add_response(url="https://example.com/news/a", text=_dated_page(None))
+    [item] = await _adapter().fetch(SINCE)
+    assert item.published_at == datetime(2026, 12, 4, 9, tzinfo=UTC)
+    assert item.raw["date_source"] == "lastmod"
+
+
+async def test_an_undated_page_whose_lastmod_is_out_of_range_is_not_returned(
+    httpx_mock: HTTPXMock,
+) -> None:
+    httpx_mock.add_response(
+        url="https://example.com/sitemap.xml",
+        text=_urlset(("https://example.com/news/a", "2026-12-04T09:00:00Z")),
+    )
+    httpx_mock.add_response(url="https://example.com/news/a", text=_dated_page(None))
+    start, end = datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 3, tzinfo=UTC)
+    assert await _adapter().fetch_range(start, end) == []
+
+
+async def test_range_uses_the_page_date_even_when_the_page_was_modified_after_the_range(
+    httpx_mock: HTTPXMock,
+) -> None:
+    httpx_mock.add_response(
+        url="https://example.com/sitemap.xml",
+        text=_urlset(
+            ("https://example.com/news/a", "2026-12-09T09:00:00Z"),  # touched long after
+            ("https://example.com/news/b", "2026-12-09T08:00:00Z"),  # published long ago
+        ),
+    )
+    httpx_mock.add_response(url="https://example.com/news/a", text=_dated_page("2026-12-02T00:00:00Z", title="A"))
+    httpx_mock.add_response(url="https://example.com/news/b", text=_dated_page("2024-01-01T00:00:00Z", title="B"))
+    start, end = datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 3, tzinfo=UTC)
+    assert [i.title for i in await _adapter().fetch_range(start, end)] == ["A"]
+
+
+@retrying
+async def test_an_old_page_is_remembered_so_the_next_run_does_not_fetch_it(
+    httpx_mock: HTTPXMock,
+) -> None:
+    from aidigest.ingest.registry import ingest_with_report
+
+    stored: list = []
+
+    async def known(ids: list[str]) -> set[str]:
+        return {it.id for it in stored} & set(ids)
+
+    async def store(items: list) -> None:
+        stored.extend(items)
+
+    adapter = SitemapAdapter(
+        name="sitemap:example", family=Family.INDUSTRY, sitemap_url="https://example.com/sitemap.xml",
+        include=INCLUDE, known_ids=known, store_old=store,
+    )
+    httpx_mock.add_response(
+        url="https://example.com/sitemap.xml",
+        text=_urlset(("https://example.com/news/old", "2026-12-04T00:00:00Z")),
+    )
+    httpx_mock.add_response(
+        url="https://example.com/news/old", text=_dated_page("2023-05-11T00:00:00Z", title="Old")
+    )
+    items, runs = await ingest_with_report(SINCE, adapters=[adapter])
+    assert items == []  # not handed back as news
+    assert [(i.title, i.published_at.year, i.raw["old_page"]) for i in stored] == [("Old", 2023, True)]
+    assert runs[0].detail == {"old_pages_skipped": 1} and runs[0].items_new == 0
+
+    httpx_mock.reset()
+    httpx_mock.add_response(
+        url="https://example.com/sitemap.xml",
+        text=_urlset(("https://example.com/news/old", "2026-12-04T00:00:00Z")),
+    )
+    _, runs = await ingest_with_report(SINCE, adapters=[adapter])
+    assert [r.url.path for r in httpx_mock.get_requests()] == ["/sitemap.xml"]  # page not refetched
+    assert (runs[0].status, runs[0].items_fetched) == ("ok", 1)
+
+
+@pytest.mark.parametrize("stated", ["2099-05-01T00:00:00Z", "0001-01-01T00:00:00Z"])
+async def test_an_absurd_page_date_falls_back_to_lastmod_and_is_counted(
+    httpx_mock: HTTPXMock, stated: str
+) -> None:
+    from aidigest.ingest.registry import ingest_with_report
+
+    httpx_mock.add_response(
+        url="https://example.com/sitemap.xml",
+        text=_urlset(("https://example.com/news/a", "2026-12-04T09:00:00Z")),
+    )
+    httpx_mock.add_response(url="https://example.com/news/a", text=_dated_page(stated))
+    items, runs = await ingest_with_report(SINCE, adapters=[_adapter()])
+    [item] = items
+    assert item.published_at == datetime(2026, 12, 4, 9, tzinfo=UTC)
+    assert item.raw["date_source"] == "lastmod"
+    assert runs[0].detail == {"bad_dates": 1}
+
+
+@retrying
+async def test_the_range_path_drops_pages_after_the_range_and_stores_only_earlier_ones(
+    httpx_mock: HTTPXMock,
+) -> None:
+    stored: list = []
+
+    async def store(items: list) -> None:
+        stored.extend(items)
+
+    adapter = SitemapAdapter(
+        name="s", family=Family.INDUSTRY, sitemap_url="https://example.com/sitemap.xml",
+        include=INCLUDE, store_old=store,
+    )
+    httpx_mock.add_response(
+        url="https://example.com/sitemap.xml",
+        text=_urlset(
+            ("https://example.com/news/inside", "2026-12-09T00:00:00Z"),
+            ("https://example.com/news/after", "2026-12-09T00:00:01Z"),
+            ("https://example.com/news/before", "2026-12-09T00:00:02Z"),
+            ("https://example.com/news/undated-late", "2026-12-09T00:00:03Z"),
+        ),
+    )
+    for name, when in (("inside", "2026-12-02"), ("after", "2026-12-07"), ("before", "2025-06-01")):
+        httpx_mock.add_response(
+            url=f"https://example.com/news/{name}", text=_dated_page(f"{when}T00:00:00Z", title=name)
+        )
+    httpx_mock.add_response(url="https://example.com/news/undated-late", text=_dated_page(None))
+    start, end = datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 4, tzinfo=UTC)
+    items = await adapter.fetch_range(start, end)
+    assert [i.title for i in items] == ["inside"]
+    assert [i.title for i in stored] == ["before"]
+    assert stored[0].fetched_at == stored[0].published_at  # not mistaken for something fetched now

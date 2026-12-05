@@ -240,3 +240,15 @@ async def test_concurrency_is_capped_overall_and_per_host(
     assert counts["full_text_skipped"] == 16
     assert in_flight["max_all"] == 6
     assert max_host["busy.example.com"] == 2
+
+
+@pytest.mark.db
+async def test_insert_missing_items_never_changes_an_existing_row(repo: Repo) -> None:
+    real = _item(1, upvotes=7)
+    await repo.upsert_items([real])
+    rewritten = real.model_copy(update={"title": "changed", "raw": {"old_page": True}})
+    other = _item(2)
+    assert await repo.insert_missing_items([rewritten, other]) == 1
+    [back] = await repo.get_items_by_ids([real.id])
+    assert back.title == real.title and back.raw == real.raw and back.metrics == {"upvotes": 7}
+    assert len(await repo.get_items_by_ids([other.id])) == 1

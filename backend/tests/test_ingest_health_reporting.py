@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from aidigest.flows.pipeline import CriticalSourceError, run_ingest
-from aidigest.ingest._health import note_error
+from aidigest.ingest._health import SourceRun, note_error
 from aidigest.ingest.registry import ingest_with_report
 from aidigest.ingest.rss import RSSAdapter
 from aidigest.models import Family, Item
@@ -174,3 +174,16 @@ async def test_entries_all_already_stored_is_ok_not_empty() -> None:
 async def test_a_quiet_source_with_nothing_at_all_is_still_empty() -> None:
     _, runs = await ingest_with_report(SINCE, adapters=[_Fake("rss:quiet", 0)])
     assert runs[0].status == "empty"
+
+
+@pytest.mark.db
+async def test_run_detail_round_trips_through_the_database(repo) -> None:  # type: ignore[no-untyped-def]
+    from aidigest.obs.health_store import record_source_runs
+
+    run = SourceRun(
+        source="sitemap:x", started_at=SINCE, duration_ms=1, status="ok", http_status=None,
+        error=None, items_fetched=3, detail={"old_pages_skipped": 3},
+    )
+    await record_source_runs(repo, "r1", [run])
+    [back] = await recent_source_runs(repo, since=EPOCH)
+    assert back.detail == {"old_pages_skipped": 3}
