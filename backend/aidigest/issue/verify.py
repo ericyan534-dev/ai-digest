@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from aidigest.issue.evidence import Pack, Sentence
 from aidigest.issue.prompts import CLAIM_VERIFY, load_prompt
 from aidigest.llm.base import LLMClient
+from aidigest.llm.errors import is_transient
 
 STAGE = "claim_verify"
 
@@ -411,11 +412,13 @@ async def check_support(units: list[Unit], pack: Pack, *, llm: LLMClient) -> lis
         return []
     try:
         result = await llm.generate_detailed(_prompt(sent), stage=STAGE, json_schema=_SCHEMA)
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, json.JSONDecodeError) as exc:
+        if not is_transient(exc):
+            raise  # a rejected request or a bad key stops the run
+        if isinstance(exc, json.JSONDecodeError):
+            # The client could not read the HTTP body as JSON.
+            raise SupportCheckUnavailable("support check response body is not JSON") from None
         raise SupportCheckUnavailable(f"support check failed: {type(exc).__name__}") from None
-    except json.JSONDecodeError:
-        # The client could not read the HTTP body as JSON.
-        raise SupportCheckUnavailable("support check response body is not JSON") from None
     try:
         payload = json.loads(result.text)
     except (json.JSONDecodeError, TypeError):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable
+from contextlib import nullcontext
 from datetime import date
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -26,7 +27,7 @@ from aidigest.issue.document import (
 from aidigest.issue.evidence import Pack, Sentence
 from aidigest.issue.verify import Unit
 from aidigest.llm.base import LLMClient
-from aidigest.llm.ledger import get_ledger, run_scope
+from aidigest.llm.ledger import current_run_id, get_ledger, run_scope
 from aidigest.ranking import memory
 from aidigest.ranking.models import RankedDay, Slot
 
@@ -341,8 +342,10 @@ async def build_issue(repo: Repo, *, llm: LLMClient, issue_id: str) -> IssueDocu
     day = await memory.get_ranked_day(repo, issue_id)
     if day is None:
         raise LookupError(f"no ranked day stored for {issue_id}")
-    run_id = f"{issue_id}:{uuid4().hex[:8]}"
-    with run_scope(run_id):
+    # Inside a run scope that is already open, calls are tagged with its id; otherwise open one.
+    enclosing = current_run_id()
+    run_id = enclosing or f"{issue_id}:{uuid4().hex[:8]}"
+    with nullcontext() if enclosing else run_scope(run_id):
         work = await _write_day(repo, day, llm, asyncio.Semaphore(CONCURRENCY), issue_id)
     cost = await get_ledger().spent_in_run(run_id)
 

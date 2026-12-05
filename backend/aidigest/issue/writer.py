@@ -29,6 +29,7 @@ from aidigest.issue.prompts import (
 )
 from aidigest.issue.verify import Failure, SupportCheckUnavailable, Unit, json_block
 from aidigest.llm.base import LLMClient
+from aidigest.llm.errors import is_transient
 
 STAGE_TOP = "story_write"
 STAGE_LEAD = "lead_candidates"
@@ -187,13 +188,15 @@ def _ids(numbers: list[int]) -> list[str]:
 
 
 async def _ask(llm: LLMClient, prompt: str, stage: str, schema: dict[str, Any]) -> Any | None:
-    """The parsed JSON reply, or None for an HTTP failure or a reply that is not JSON.
+    """The parsed JSON reply, or None for a transient failure or a reply that is not JSON.
 
-    Budget and configuration errors propagate.
+    Budget and configuration errors, and requests the service rejects, propagate.
     """
     try:
         result = await llm.generate_detailed(prompt, stage=stage, json_schema=schema)
-    except (httpx.HTTPError, json.JSONDecodeError):
+    except (httpx.HTTPError, json.JSONDecodeError) as exc:
+        if not is_transient(exc):
+            raise
         return None
     try:
         return json.loads(result.text)

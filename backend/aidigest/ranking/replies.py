@@ -1,7 +1,7 @@
 """Shared plumbing for the ranking model calls: framing cards, calling, parsing replies.
 
-Only an unusable reply, an HTTP failure after retries, or a response body that
-is not JSON is turned into the caller's named error. Budget, configuration and
+Only an unusable reply, a transient failure of the call (see ``llm.errors``) or a response
+body that is not JSON is turned into the caller's named error. Budget, configuration and
 programming errors propagate, and cancel any sibling calls still running.
 """
 
@@ -17,10 +17,12 @@ from typing import Any
 import httpx
 
 from aidigest.llm.base import JsonSchema, LLMClient
+from aidigest.llm.errors import is_transient
 
 logger = logging.getLogger("aidigest.ranking.replies")
 
-# Failures of one model call that leave the rest of the ranking usable.
+# Failures of one model call that may leave the rest of the ranking usable. Of these, only the
+# transient ones (`is_transient`) are tolerated; a rejected request or a bad key stops the run.
 TOLERATED_CALL_ERRORS: tuple[type[Exception], ...] = (httpx.HTTPError, json.JSONDecodeError)
 
 
@@ -56,11 +58,13 @@ async def generate_reply(
 ) -> str:
     """The reply text of one model call.
 
-    A failure in ``TOLERATED_CALL_ERRORS`` becomes ``error``; anything else propagates.
+    A transient failure (see ``is_transient``) becomes ``error``; anything else propagates.
     """
     try:
         result = await llm.generate_detailed(prompt, stage=stage, json_schema=schema)
     except TOLERATED_CALL_ERRORS as exc:
+        if not is_transient(exc):
+            raise
         raise error(f"model call failed: {exc}") from exc
     return result.text
 

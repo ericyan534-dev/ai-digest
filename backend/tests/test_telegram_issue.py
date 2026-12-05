@@ -166,3 +166,19 @@ async def test_daily_sender_logs_status_only(
         assert await telegram_bot.send_daily(digest) is False
     assert "SECRET-TOKEN-123" not in caplog.text
     assert "HTTP 403" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [httpx.ConnectError("refused"), httpx.ReadTimeout("slow"), httpx.ConnectTimeout("slower")],
+)
+async def test_transport_failures_become_a_telegram_error_without_the_url(
+    httpx_mock: HTTPXMock, failure: Exception
+) -> None:
+    httpx_mock.add_exception(failure, is_reusable=True)
+    with pytest.raises(telegram_issue.TelegramError) as caught:
+        await telegram_issue._post(BASE, "sendMessage", {})
+    assert "SECRET-TOKEN-123" not in str(caught.value) and "SECRET-TOKEN-123" not in repr(
+        caught.value
+    )
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
