@@ -6,6 +6,7 @@ item_extract: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
 event_assign: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
 brief_write: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
 claim_verify: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
+stories_curate: {model: gemini-4-hydrogen, thinking: low, max_output_tokens: 4096}
 
 reference_group: {model: gemini-4-hydrogen, thinking: medium, max_output_tokens: 8192}
 event_assign_retry: {model: gemini-4-hydrogen, thinking: medium, max_output_tokens: 8192}

@@ -82,6 +82,12 @@ class Settings(BaseSettings):
     gemini_default_thinking: Literal["low", "medium", "high", "xhigh"] = Field(default="medium", alias="GEMINI_DEFAULT_THINKING")
     daily_budget_usd: float = Field(default=8.0, alias="AIDIGEST_DAILY_BUDGET_USD")
     llm_ledger: Literal["memory", "db"] = Field(default="memory", alias="AIDIGEST_LLM_LEDGER")
+    # Which pipeline writes the daily digest: the current one, or the event-based one.
+    daily_pipeline: Literal["legacy", "events"] = Field(
+        default="legacy", alias="AIDIGEST_DAILY_PIPELINE"
+    )
+    # With the event pipeline: keep building the legacy `stories` rows (the weekly reads them).
+    daily_keep_stories: bool = Field(default=True, alias="AIDIGEST_DAILY_KEEP_STORIES")
     gemini_temperature: float = Field(default=0.7, alias="GEMINI_TEMPERATURE")
     http_max_retries: int = Field(default=5, alias="AIDIGEST_HTTP_MAX_RETRIES")
     http_timeout_seconds: float = Field(default=60.0, alias="AIDIGEST_HTTP_TIMEOUT")

@@ -46,6 +46,7 @@ from aidigest.generate.importance import classify_day
 from aidigest.generate.weekly import generate_weekly
 from aidigest.ingest._health import Collector, SourceRun, collecting, note_error, status_for
 from aidigest.ingest.config import DISCUSSION_SOURCE, FULLTEXT_SOURCE, METRICS_SOURCE
+from aidigest.llm.base import LLMClient
 from aidigest.llm.factory import get_llm
 from aidigest.models import DailyDigest, DigestKind, Family, Item, Story, WeeklyDigest
 from aidigest.personalize.feedback import (
@@ -82,16 +83,16 @@ DAILY_ITEM_PER_SOURCE_CAP = 20
 # `run_weekly_if_missing`) forever.
 #
 # INVARIANT: this MUST be strictly greater than the pipeline job's
-# `timeout-minutes: 45` in .github/workflows/digest.yml (see the reciprocal
+# `timeout-minutes: 60` in .github/workflows/digest.yml (see the reciprocal
 # comment there). GitHub hard-kills a run at that timeout, so a claim older
 # than the timeout can never belong to a still-live run. If this TTL were
 # <= the job timeout, a legitimately slow (but healthy) run's own claim could
 # go stale WHILE it is still executing, and a catch-up would see "stale", win
 # the CAS, and generate + deliver a second time underneath the still-running
-# original. Blocking catch-up for 50 min instead of 30 after an actual crash
+# original. Blocking catch-up for 65 min instead of 30 after an actual crash
 # costs nothing — the catch-up slots are 3h apart. Enforced mechanically by
 # test_claim_ttl_exceeds_the_pipeline_job_timeout (tests/test_digest_catchup.py).
-_CLAIM_TTL = timedelta(minutes=50)
+_CLAIM_TTL = timedelta(minutes=65)
 
 
 def _claim_is_fresh(claim: dict) -> bool:
@@ -227,9 +228,7 @@ def _pseudo_run(
     )
 
 
-async def _enrich_full_text(
-    repo: Repo, new_items: list[Item], counts: dict[str, int]
-) -> None:
+async def _enrich_full_text(repo: Repo, new_items: list[Item], counts: dict[str, int]) -> None:
     from aidigest.ingest.base import make_async_client
     from aidigest.ingest.enrich_store import items_needing_full_text, save_full_text
     from aidigest.ingest.fulltext import FullText, fetch_full_text, wants_full_text
@@ -376,7 +375,9 @@ async def run_ingest(*, since: datetime | None = None) -> int:
         enriched = await enrich_new_items(repo, new_items, fetched=items, runs=runs)
         await record_source_runs(repo, run_id, runs)
         s.set(fetched=len(items), written=written, since=since.isoformat(), **enriched)
-    broken = sorted(r.source for r in runs if r.status == "error" and r.source in critical_sources())
+    broken = sorted(
+        r.source for r in runs if r.status == "error" and r.source in critical_sources()
+    )
     if broken:
         raise CriticalSourceError(f"critical source(s) failed: {', '.join(broken)}")
     return written
@@ -387,8 +388,12 @@ async def run_ingest(*, since: datetime | None = None) -> int:
 # --------------------------------------------------------------------------- #
 
 
-async def run_process(*, since: datetime | None = None) -> int:
-    """embed -> dedup -> cluster -> rank -> enrich -> upsert_stories. Returns #stories."""
+async def run_process(*, since: datetime | None = None, llm: LLMClient | None = None) -> int:
+    """embed -> dedup -> cluster -> rank -> enrich -> upsert_stories. Returns #stories.
+
+    `llm` defaults to the configured client; a caller may pass a client that runs its generation
+    calls under a named stage (the event daily does, for its legacy-stories step).
+    """
     now = datetime.now(UTC)
     explicit_since = since is not None
     # Load the WIDER window, then apply the family-aware gate (academia kept longer)
@@ -397,7 +402,7 @@ async def run_process(*, since: datetime | None = None) -> int:
     window_since = since or (now - DAILY_LOOKBACK)
     load_since = since or (now - ACADEMIA_LOOKBACK)
     repo = await get_repo()
-    llm = get_llm()
+    llm = llm or get_llm()
     profile = await _effective_profile(repo)
 
     await _embed_pending(repo, llm)
@@ -594,9 +599,7 @@ async def run_daily(
         s.set(stories=n)
 
     async with step("generate_daily") as s:
-        digest = await generate_daily(
-            stories, items_by_id, profile=profile, date=date, llm=llm
-        )
+        digest = await generate_daily(stories, items_by_id, profile=profile, date=date, llm=llm)
         s.set(sections=len(digest.sections), tier=digest.overall_tier.value)
 
     async with step("save_daily"):
@@ -980,9 +983,7 @@ async def run_nightly() -> None:
             s.set(graded=False, reason="not_daily")
             return
         markdown = render_daily_md(digest)
-        result = await grade_digest(
-            markdown, quiet_expected=digest.quiet_day, llm=llm
-        )
+        result = await grade_digest(markdown, quiet_expected=digest.quiet_day, llm=llm)
         await repo.save_eval_run(
             digest_id=digest.id,
             judge_model=getattr(llm, "model", ""),

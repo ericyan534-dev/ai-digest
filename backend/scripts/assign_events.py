@@ -17,6 +17,7 @@ from uuid import uuid4
 from aidigest.db.repo import get_repo
 from aidigest.devdb import require_local_db
 from aidigest.events.assign import assign_pending
+from aidigest.flows.intake import LOCK_WAIT_SECONDS, intake_lock
 from aidigest.llm.factory import get_llm
 from aidigest.llm.ledger import get_ledger, run_scope
 from scripts._common import setup_logging, use_database_ledger
@@ -29,10 +30,14 @@ async def _main(days: int, limit: int) -> int:
     repo = await get_repo()
     llm = get_llm()
     try:
-        with run_scope(run_id):
-            counts = await assign_pending(
-                repo, llm=llm, since=started - timedelta(days=days), limit=limit
-            )
+        async with intake_lock(repo, wait_seconds=LOCK_WAIT_SECONDS) as locked:
+            if not locked:
+                print("another run is reading and grouping items; try again later")
+                return 1
+            with run_scope(run_id):
+                counts = await assign_pending(
+                    repo, llm=llm, since=started - timedelta(days=days), limit=limit
+                )
         spent = await get_ledger().spent_since(started)
     finally:
         await repo.close()

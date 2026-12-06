@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from aidigest.events.assign import assign_pending
 from aidigest.events.consolidate import consolidate
 from aidigest.events.facts import extract_pending
+from aidigest.flows import intake
 from aidigest.ingest._health import collecting
 from aidigest.issue import assemble
 from aidigest.issue.document import IssueDocument, all_items
@@ -67,7 +68,7 @@ def _message(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS]
 
 
-class _Run:
+class StageRunner:
     """The state of one shadow run: results so far and what has gone wrong."""
 
     def __init__(self, repo: Repo, issue_id: str) -> None:
@@ -149,7 +150,7 @@ async def run_shadow(
     end = min(wanted, current)
     clamped = end < wanted
     since = end - timedelta(days=since_days)
-    run = _Run(repo, issue_id)
+    run = StageRunner(repo, issue_id)
     out_dir = out_root / issue_id
 
     async def facts() -> dict[str, Any]:
@@ -210,14 +211,19 @@ async def run_shadow(
         ("assign", assign),
         ("consolidate", merge),
     ]
-    for name, work in model_stages:
-        if name in skip:
-            note = "left out of this run; the stored results are used"
-            run.stages.append(StageResult(name=name, ok=True, detail={"skipped": note}))
-        elif run.halted:
-            run.skip(name, run.halted)
-        else:
-            await run.run(name, work)
+    # Reading and grouping share one lock with the scheduled jobs, so a shadow run never reads
+    # or groups the same items at the same time as they do.
+    async with intake.intake_lock(repo, wait_seconds=intake.LOCK_WAIT_SECONDS) as locked:
+        for name, work in model_stages:
+            if name in skip:
+                note = "left out of this run; the stored results are used"
+                run.stages.append(StageResult(name=name, ok=True, detail={"skipped": note}))
+            elif not locked:
+                run.skip(name, "another run holds the reading lock")
+            elif run.halted:
+                run.skip(name, run.halted)
+            else:
+                await run.run(name, work)
 
     blocked = run.failed(*UPSTREAM)
     if "rank" in skip:

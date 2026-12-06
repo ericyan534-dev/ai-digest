@@ -142,9 +142,18 @@ def set_ledger(ledger: CallLedger) -> None:
     _ledger = ledger
 
 
-async def check_budget(
-    *, limit_usd: float | None = None, now: datetime | None = None
-) -> float:
+def use_database_ledger() -> None:
+    """Record model calls in the database, so the daily budget holds across runs.
+
+    The ledger defaults to memory, which starts every run with a fresh budget. A mocked model
+    (tests, offline runs) keeps the memory ledger.
+    """
+    if get_settings().llm_mock or isinstance(get_ledger(), DbLedger):
+        return
+    set_ledger(DbLedger())
+
+
+async def check_budget(*, limit_usd: float | None = None, now: datetime | None = None) -> float:
     """Dollars left in the current UTC day; raises ``BudgetExceeded`` when none.
 
     A soft cap: the check and the later ``record`` are not atomic, so concurrent calls

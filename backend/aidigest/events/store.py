@@ -67,12 +67,16 @@ async def get_facts(repo: Repo, item_ids: list[str]) -> dict[str, ItemFacts]:
 
 
 async def items_without_facts(repo: Repo, *, since: datetime, limit: int) -> list[Item]:
-    """Items published since ``since`` that have no facts yet, oldest first."""
+    """The newest ``limit`` items published since ``since`` that have no facts yet.
+
+    Returned oldest first among those, so reading them keeps the order things happened in; when
+    there are more than ``limit``, it is the oldest that wait for the next run.
+    """
     rows = await _fetch(
         repo,
-        "SELECT i.* FROM items i LEFT JOIN item_facts f ON f.item_id = i.id "
+        "SELECT * FROM (SELECT i.* FROM items i LEFT JOIN item_facts f ON f.item_id = i.id "
         "WHERE f.item_id IS NULL AND i.published_at >= %s "
-        "ORDER BY i.published_at, i.id LIMIT %s",
+        "ORDER BY i.published_at DESC, i.id DESC LIMIT %s) newest ORDER BY published_at, id",
         [since, limit],
     )
     return [_rows.row_to_item(r) for r in rows]
@@ -130,29 +134,41 @@ async def latest_decision(repo: Repo, subject: str, *, stage: str) -> Decision |
 async def facts_without_event(
     repo: Repo, *, since: datetime, limit: int
 ) -> list[tuple[Item, ItemFacts]]:
-    """Relevant items published since ``since`` that belong to no event, oldest first."""
+    """The newest ``limit`` relevant items since ``since`` that belong to no event.
+
+    Returned oldest first among those: event grouping depends on seeing things in the order
+    they happened, and when there are more than ``limit`` it is the oldest that wait.
+    """
     return await _items_with_facts(
         repo,
         "WHERE f.relevant AND i.published_at >= %s "
         "AND NOT EXISTS (SELECT 1 FROM event_items ei WHERE ei.item_id = i.id)",
         [since, limit],
+        newest=True,
     )
 
 
 async def _items_with_facts(
-    repo: Repo, where: str, params: list[Any]
+    repo: Repo, where: str, params: list[Any], *, newest: bool = False
 ) -> list[tuple[Item, ItemFacts]]:
-    """Items joined to their facts, filtered by ``where``, oldest first, then ``LIMIT``."""
-    rows = await _fetch(
-        repo,
+    """Items joined to their facts, filtered by ``where``, oldest first, then ``LIMIT``.
+
+    With ``newest`` the ``LIMIT`` keeps the newest rows, still returned oldest first.
+    """
+    inner = (
         "SELECT i.*, f.relevant AS f_relevant, f.kind AS f_kind, "
         "f.event_type AS f_event_type, f.what AS f_what, f.entities AS f_entities, "
         "f.event_date AS f_event_date, f.topic AS f_topic, f.embedding AS f_embedding, "
         "f.method AS f_method "
         "FROM items i JOIN item_facts f ON f.item_id = i.id "
-        f"{where} ORDER BY i.published_at, i.id LIMIT %s",
-        params,
     )
+    sql = (
+        f"SELECT * FROM ({inner}{where} ORDER BY i.published_at DESC, i.id DESC LIMIT %s) "
+        "newest ORDER BY published_at, id"
+        if newest
+        else f"{inner}{where} ORDER BY i.published_at, i.id LIMIT %s"
+    )
+    rows = await _fetch(repo, sql, params)
     out: list[tuple[Item, ItemFacts]] = []
     for row in rows:
         fact_row = {k.removeprefix("f_"): row.pop(k) for k in list(row) if k.startswith("f_")}

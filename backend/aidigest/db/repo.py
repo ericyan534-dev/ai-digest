@@ -49,6 +49,14 @@ logger = logging.getLogger("aidigest.db")
 
 _SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 _MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+# One advisory lock serialises migration runs; a table lock is waited for at most this long.
+MIGRATION_LOCK_KEY = 0x41494447
+MIGRATION_LOCK_TIMEOUT = "10s"
+
+
+class MigrationLockError(RuntimeError):
+    """Another migration run holds the lock, or a table lock could not be taken in time."""
+
 
 # Retry budget for Repo.connect() against a transient network/timeout error
 # talking to a remote managed Postgres (see connect()). Mirrors the house
@@ -70,6 +78,25 @@ def _log_connect_retry(retry_state: RetryCallState) -> None:
         retry_state.attempt_number,
         _CONNECT_MAX_ATTEMPTS,
         exc_name,
+    )
+
+
+def _digest_params(
+    digest: DailyDigest | WeeklyDigest, kind: DigestKind, date: str
+) -> tuple[Any, ...]:
+    quiet = bool(getattr(digest, "quiet_day", False) or getattr(digest, "quiet_week", False))
+    return (
+        digest.id,
+        kind.value,
+        date,
+        digest.overall_tier.value,
+        quiet,
+        list(digest.story_ids),
+        json.dumps(digest.model_dump(mode="json")),
+        digest.model,
+        digest.cost_usd,
+        json.dumps(digest.eval_scores),
+        digest.created_at,
     )
 
 
@@ -177,12 +204,41 @@ class Repo:
         async with self._require_pool().connection() as conn:
             yield conn
 
+    async def pending_migrations(self) -> list[str]:
+        """Numbered migrations not yet applied (read-only), in filename order."""
+        async with self.connection() as conn:
+            cur = await conn.execute("SELECT to_regclass('schema_migrations') IS NOT NULL")
+            row = await cur.fetchone()
+            done: set[str] = set()
+            if row and row[0]:
+                cur = await conn.execute("SELECT version FROM schema_migrations")
+                done = {r[0] for r in await cur.fetchall()}
+        return [p.stem for p in sorted(_MIGRATIONS_DIR.glob("*.sql")) if p.stem not in done]
+
     async def apply_migrations(self) -> list[str]:
         """Apply unrecorded ``db/migrations/*.sql`` files in filename order.
 
-        Each file runs in its own transaction together with its bookkeeping row.
-        Returns the stems applied by this call.
+        Each file runs in its own transaction together with its bookkeeping row, and waits at
+        most ``MIGRATION_LOCK_TIMEOUT`` for any table lock it needs. The whole run holds a
+        Postgres advisory lock, so two runs cannot migrate at once; one that cannot get the lock
+        within the same time raises ``MigrationLockError``. Returns the stems applied.
         """
+        from psycopg.errors import LockNotAvailable
+
+        async with self.connection() as lock_conn:
+            try:
+                await lock_conn.execute(f"SET LOCAL lock_timeout = '{MIGRATION_LOCK_TIMEOUT}'")
+                await lock_conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_LOCK_KEY,))
+            except LockNotAvailable:
+                raise MigrationLockError(
+                    f"another migration run holds the lock; gave up after {MIGRATION_LOCK_TIMEOUT}"
+                ) from None
+            try:
+                return await self._apply_unrecorded_migrations()
+            finally:
+                await lock_conn.execute("SELECT pg_advisory_unlock(%s)", (MIGRATION_LOCK_KEY,))
+
+    async def _apply_unrecorded_migrations(self) -> list[str]:
         async with self.connection() as conn:
             await conn.execute(
                 "CREATE TABLE IF NOT EXISTS schema_migrations ("
@@ -196,6 +252,7 @@ class Repo:
             if path.stem in done:
                 continue
             async with self.connection() as conn:
+                await conn.execute(f"SET LOCAL lock_timeout = '{MIGRATION_LOCK_TIMEOUT}'")
                 await conn.execute(path.read_text(encoding="utf-8"))  # type: ignore[arg-type]
                 await conn.execute(
                     "INSERT INTO schema_migrations (version) VALUES (%s)", (path.stem,)
@@ -265,9 +322,7 @@ class Repo:
                     written += cur.rowcount
         return written
 
-    async def get_items_since(
-        self, since: datetime, *, family: Family | None = None
-    ) -> list[Item]:
+    async def get_items_since(self, since: datetime, *, family: Family | None = None) -> list[Item]:
         sql = "SELECT * FROM items WHERE published_at >= %s"
         params: list[Any] = [since]
         if family is not None:
@@ -320,9 +375,7 @@ class Repo:
                     params = _rows.story_to_params(story)
                     params["embedding"] = _vec(story.embedding)
                     await cur.execute(story_sql, params)
-                    await cur.execute(
-                        "DELETE FROM story_items WHERE story_id = %s", (story.id,)
-                    )
+                    await cur.execute("DELETE FROM story_items WHERE story_id = %s", (story.id,))
                     for item_id in story.item_ids:
                         await cur.execute(
                             "INSERT INTO story_items (story_id, item_id) VALUES (%s, %s) "
@@ -394,8 +447,6 @@ class Repo:
     async def _save_digest(
         self, digest: DailyDigest | WeeklyDigest, *, kind: DigestKind, date: str
     ) -> None:
-        content = digest.model_dump(mode="json")
-        quiet = bool(getattr(digest, "quiet_day", False) or getattr(digest, "quiet_week", False))
         sql = """
             INSERT INTO digests (id, kind, date, tier, quiet, story_ids, content,
                                  model, cost_usd, eval_scores, created_at)
@@ -406,22 +457,23 @@ class Repo:
                 eval_scores=EXCLUDED.eval_scores
         """
         async with self._require_pool().connection() as conn:
-            await conn.execute(
-                sql,
-                (
-                    digest.id,
-                    kind.value,
-                    date,
-                    digest.overall_tier.value,
-                    quiet,
-                    list(digest.story_ids),
-                    json.dumps(content),
-                    digest.model,
-                    digest.cost_usd,
-                    json.dumps(digest.eval_scores),
-                    digest.created_at,
-                ),
-            )
+            await conn.execute(sql, _digest_params(digest, kind, date))
+
+    async def save_daily_if_absent(self, digest: DailyDigest) -> bool:
+        """Store a daily digest only when its id is free; True when this call stored it.
+
+        A published edition is never rewritten: an existing row is left exactly as it is.
+        """
+        sql = """
+            INSERT INTO digests (id, kind, date, tier, quiet, story_ids, content,
+                                 model, cost_usd, eval_scores, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (id) DO NOTHING
+            RETURNING id
+        """
+        async with self._require_pool().connection() as conn:
+            cur = await conn.execute(sql, _digest_params(digest, DigestKind.DAILY, digest.date))
+            return await cur.fetchone() is not None
 
     async def get_digest(self, digest_id: str) -> DailyDigest | WeeklyDigest | None:
         rows = await self._fetch_dicts(
@@ -435,9 +487,7 @@ class Repo:
             content = json.loads(content)
         return _rows.deserialize_digest(content, row["kind"])
 
-    async def list_digests(
-        self, *, kind: DigestKind | None = None, limit: int = 30
-    ) -> list[dict]:
+    async def list_digests(self, *, kind: DigestKind | None = None, limit: int = 30) -> list[dict]:
         sql = "SELECT id, kind, date, tier, quiet, content, created_at FROM digests"
         params: list[Any] = []
         if kind is not None:
@@ -503,8 +553,14 @@ class Repo:
                 for s in sources:
                     await cur.execute(
                         sql,
-                        (s.name, s.family.value, s.url, s.authority, s.enabled,
-                         json.dumps(s.config)),
+                        (
+                            s.name,
+                            s.family.value,
+                            s.url,
+                            s.authority,
+                            s.enabled,
+                            json.dumps(s.config),
+                        ),
                     )
         return len(sources)
 
@@ -657,9 +713,7 @@ class Repo:
             RETURNING key
         """
         async with self._require_pool().connection() as conn:
-            cur = await conn.execute(
-                sql, {"key": _claim_state_key(kind), "date": date, "ttl": ttl}
-            )
+            cur = await conn.execute(sql, {"key": _claim_state_key(kind), "date": date, "ttl": ttl})
             row = await cur.fetchone()
         return row is not None
 

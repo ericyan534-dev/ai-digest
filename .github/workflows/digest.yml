@@ -52,30 +52,44 @@ jobs:
   pipeline:
     name: Run pipeline job
     runs-on: ubuntu-latest
-    # Every run applies database migrations first; one at a time, so two runs can never
-    # migrate together. A running run is never cancelled and a waiting one is kept (GitHub
-    # holds at most one waiting run per group).
+    # One run at a time per kind of job, so a slow daily never cancels a waiting ingest or
+    # weekly (GitHub keeps one waiting run per group, hence one group for each kind). Nothing is
+    # cancelled while running. Migrations are serialised by the database itself (an advisory
+    # lock in scripts/migrate.py), not by this group.
     concurrency:
-      group: digest-pipeline
+      group: >-
+        digest-${{
+        (github.event.schedule == '0 */3 * * *' || inputs.job == 'ingest') && 'ingest' ||
+        (github.event.schedule == '0 14 * * *' || github.event.schedule == '0 17 * * *' ||
+        github.event.schedule == '0 20 * * *' || inputs.job == 'daily' ||
+        inputs.job == 'daily-catchup') && 'daily' ||
+        (github.event.schedule == '0 15 * * 0' || github.event.schedule == '0 18 * * 0' ||
+        inputs.job == 'weekly' || inputs.job == 'weekly-catchup') && 'weekly' || 'nightly' }}
       cancel-in-progress: false
     # A hung run must not block the next scheduled slot (ingest is every 3h)
     # indefinitely; bound it well above the pipeline's normal runtime. The
     # weekly editorial (best-of-N + polish) is the heaviest generation in the
-    # system and a daily run alone already takes ~5-6 minutes, so 45 still
+    # system and a daily run alone already takes ~5-6 minutes, so 60 still
     # bounds a hung run well under GitHub's 6h default.
     #
     # INVARIANT: backend/aidigest/flows/pipeline.py's `_CLAIM_TTL` MUST stay
-    # strictly greater than this value (currently 50 min). If it did not, a
+    # strictly greater than this value (currently 65 min). If it did not, a
     # legitimately slow-but-healthy run's own in-flight claim could go stale
     # while the run is still executing, and a catch-up slot would then win
     # the claim race and double-deliver underneath it. Enforced mechanically
     # by test_claim_ttl_exceeds_the_pipeline_job_timeout.
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: backend
     env:
       AIDIGEST_LLM_MOCK: "0"
+      # The daily job writes the digest with the event pipeline (and falls back to the
+      # current one for the day when a stage fails). Set this to `legacy` to switch back.
+      # Only the event pipeline's own stages take their model from llm_stages.yaml and keep
+      # their spend in the database (chosen in code); the current pipeline, the weekly and the
+      # nightly keep the model, ledger and budget behaviour they had before.
+      AIDIGEST_DAILY_PIPELINE: events
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       AIDIGEST_TIMEZONE: ${{ secrets.AIDIGEST_TIMEZONE }}
@@ -110,7 +124,17 @@ jobs:
 
       - name: Ingest
         if: github.event.schedule == '0 */3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.job == 'ingest')
+        timeout-minutes: 30
         run: python -m scripts.ingest
+
+      # Read and group the new items, so events are current when the daily job runs. A model
+      # outage or a spent budget ends this step cleanly; a configuration error fails it.
+      - name: Read and group new items
+        if: >-
+          env.AIDIGEST_DAILY_PIPELINE == 'events' &&
+          (github.event.schedule == '0 */3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.job == 'ingest'))
+        timeout-minutes: 30
+        run: python -m scripts.process_new
 
       - name: Source health
         if: always() && (github.event.schedule == '0 */3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.job == 'ingest'))

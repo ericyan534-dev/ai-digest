@@ -672,14 +672,18 @@ async def rank_and_save(
     window_end: datetime,
     run_model: bool = True,
     memory_written_only: bool = True,
+    window_start_floor: datetime | None = None,
 ) -> RankedDay:
     """Rank the window since the last daily cutoff and store it as ``issue_id``.
+
+    ``window_start_floor`` keeps the window from starting earlier than that moment, whatever
+    the issue memory says (an issue from another pipeline may have covered the time before).
 
     The window starts at ``window_start_for(window_end)``. A day ranked with the
     model records its lead's strength and tier for later tiers; a day ranked
     without it records nothing there, so fast runs never shift live tiers.
     """
-    start = await window_start_for(repo, window_end)
+    start = await window_start_for(repo, window_end, floor=window_start_floor)
     day = await rank_window(
         repo,
         llm=llm,
@@ -696,10 +700,16 @@ async def rank_and_save(
     return day
 
 
-async def window_start_for(repo: Repo, window_end: datetime) -> datetime:
-    """The latest earlier daily issue's end, or ``DEFAULT_WINDOW_HOURS`` before ``window_end``."""
+async def window_start_for(
+    repo: Repo, window_end: datetime, *, floor: datetime | None = None
+) -> datetime:
+    """The latest earlier daily issue's end, or ``DEFAULT_WINDOW_HOURS`` before ``window_end``.
+
+    Never earlier than ``floor`` when one is given.
+    """
     start = await memory.last_cutoff(repo, "daily", before=window_end)
-    return start or window_end - timedelta(hours=tuning.DEFAULT_WINDOW_HOURS)
+    start = start or window_end - timedelta(hours=tuning.DEFAULT_WINDOW_HOURS)
+    return max(start, floor) if floor is not None else start
 
 
 __all__ = ["aliases", "rank_and_save", "rank_window", "trailing_reference", "window_start_for"]
