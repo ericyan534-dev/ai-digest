@@ -2,17 +2,16 @@
 
 Both pipelines are scored against the same reference: events that AINews and TLDR AI both carried ("consensus events"), and each day's consensus lead. A story counts only if the pipeline had it by the time of its first issue after the reference published it. The reference newsletters' own posts are never counted as candidates.
 
-## Same six news dates (2026-11-29 to 2026-12-04)
+## Same 22 news dates (2026-11-13 to 2026-12-04)
 
-13 consensus events, 4 days with a consensus lead. The sample is small; read the direction, not the decimals.
+39 consensus events, 17 days with a consensus lead. The new pipeline's days were replayed in date order from stored items, each ranked as of its own cutoff.
 
-| Measure | Current pipeline | New pipeline |
-|---|---|---|
-| Event in the item pool in time | 2 of 13 (15%) | 10 of 13 (77%) |
-| Event grouped into a story or event | 1 of 13 (8%) | 9 of 13 (69%) |
-| Event in the issue | 1 of 13 (8%) | 3 of 13 (23%) |
-| Day's lead in the pool in time | 1 of 4 | 3 of 4 |
-| Day's lead in the issue's top three | 0 of 4 | 2 of 4 |
+| Measure | Current pipeline | New pipeline | Target |
+|---|---|---|---|
+| Event in the item pool in time | 10 of 39 (26%) | 28 of 39 (72%) | |
+| Event in the issue | 8 of 39 (21%) | 16 of 39 (41%) | 70% |
+| Day's lead in the pool in time | 7 of 17 | 13 of 17 | |
+| Day's lead in the issue's top three | 3 of 17 (18%) | 6 of 17 (35%) | 80% |
 
 Sources: `2026-12-05-legacy.md` (current pipeline, these dates taken from its 62-day table) and `2026-12-05-ranked.md` (new pipeline).
 
@@ -41,11 +40,12 @@ Sampled item pairs labelled by a model (`2026-12-05-event-quality.md`).
 
 ## Where the new pipeline still misses
 
-- **Selection.** Seven of the ten events that reached the pool were not selected for the issue. Coverage in the issue (23%) is far below the 70% target, and the lead rate (2 of 4) is below the 80% target.
-- **Event type taken from one item.** A two-source story about a lab delaying its next model was typed as an opinion because its first item was an essay, and it received no slot.
-- **Funding news.** A $3B funding round was carried only by the reference newsletter; no source in the registry reported it.
-- **Fetch latency.** Ingest runs with the digest, so an article published at 15:59 UTC was fetched 13 hours later, after that day's issue.
+- **Selection.** Twelve of the 28 events that reached the pool were not selected, and seven of the 13 leads that reached the pool were not in the top three. Both rates are well below their targets.
+- **Running stories.** An event was considered only in the window where it first appeared. A story that develops over days (a chief executive's resignation, then reinstatement: 11 items from three sources) was never placed after its first day.
+- **News typed by the form of its first item.** Multi-source stories whose first item was an essay or an interview were typed as opinion and ranked low.
+- **Sources.** Eleven of the 39 events had no event at all: lab announcements, funding rounds and product launches that none of the registry's sources carried in time. A curated headline feed is now followed to the articles it points at; its effect is not yet measured.
+- **Fetch latency.** Ingest used to run with the digest; reading and grouping now run on the three-hourly ingest schedule.
 
 ## Cost
 
-Six shadow days: ranking $0.30 to $0.42 and writing $0.29 to $0.75 per day. Fact extraction about $0.003 per item read; event assignment about $2 for a week of items.
+Per day: ranking $0.30 to $0.42 and writing $0.29 to $0.75. Fact extraction about $0.003 per item read; event assignment about $0.65 per day of items.

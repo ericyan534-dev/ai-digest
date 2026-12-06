@@ -1,27 +1,267 @@
 {
   "view": "ranked",
-  "since": "2026-11-29",
+  "since": "2026-11-13",
   "until": "2026-12-04",
   "pool_until": "2026-12-06T00:00:00+00:00",
   "top_k": 3,
-  "excluded_reference_posts": 5,
+  "excluded_reference_posts": 17,
   "mixed_reference_stories": 0,
   "summary": {
-    "days": 6,
-    "days_with_data": 4,
-    "n_consensus": 13,
-    "pool_recall": 0.7692307692307693,
+    "days": 22,
+    "days_with_data": 11,
+    "n_consensus": 39,
+    "pool_recall": 0.717948717948718,
     "stage_recall": {
-      "event": 0.6923076923076923,
-      "in_event": 0.6153846153846154,
-      "relevant": 0.6153846153846154
+      "event": 0.6666666666666666,
+      "in_event": 0.48717948717948717,
+      "relevant": 0.48717948717948717
     },
-    "coverage": 0.23076923076923078,
-    "lead_days": 4,
-    "lead_in_pool_rate": 0.75,
-    "lead_hit_rate": 0.5
+    "coverage": 0.41025641025641024,
+    "lead_days": 17,
+    "lead_in_pool_rate": 0.7647058823529411,
+    "lead_hit_rate": 0.35294117647058826
   },
   "days": [
+    {
+      "news_date": "2026-11-13",
+      "n_consensus": 5,
+      "pool_hits": 4,
+      "stage_hits": {
+        "relevant": 2,
+        "in_event": 2,
+        "event": 3
+      },
+      "issue_hits": 1,
+      "lead": "Jensen Huang resigned as CEO, president, and board member of NVIDIA after 33 years, with CFO Colette Kress serving as interim CEO.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-14",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": "AIE CODE speakers and Dex introduced the No AI Slop manifesto, which reached the Hacker News front page.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-15",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-16",
+      "n_consensus": 2,
+      "pool_hits": 2,
+      "stage_hits": {
+        "relevant": 1,
+        "in_event": 1,
+        "event": 2
+      },
+      "issue_hits": 1,
+      "lead": "Google presented its AI Hypercomputer, TPU advancements, and a preview of Project Suncatcher for space-based compute.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-17",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": "Perplexity crossed a $1B annual revenue run rate, up 4x in 2026.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-18",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": "OpenAI released GPT-6.2 Astra and GPT-6.2 Sol, offering improved efficiency and FrontierMath performance alongside mixed early user reviews.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-19",
+      "n_consensus": 5,
+      "pool_hits": 4,
+      "stage_hits": {
+        "relevant": 1,
+        "in_event": 1,
+        "event": 4
+      },
+      "issue_hits": 2,
+      "lead": "Google DeepMind released Gemini 4 Neon, a midtier model with a 1M-token context window priced at $3 input and $15 output per million tokens.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-20",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": "Anthropic completed the largest IPO in history on Nasdaq under $ANT, raising $81.3B at $83 per share and closing at $97.17.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-21",
+      "n_consensus": 1,
+      "pool_hits": 1,
+      "stage_hits": {
+        "relevant": 1,
+        "in_event": 1,
+        "event": 1
+      },
+      "issue_hits": 1,
+      "lead": "Anthropic's Levent Alp\u00f6ge and Alessandro Masullo independently claimed proofs of the Riemann Hypothesis using Claude-driven Lean code and a 940-page human draft.",
+      "lead_in_pool": true,
+      "lead_hit": true,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-22",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-23",
+      "n_consensus": 1,
+      "pool_hits": 1,
+      "stage_hits": {
+        "relevant": 1,
+        "in_event": 1,
+        "event": 0
+      },
+      "issue_hits": 1,
+      "lead": "Thinking Machines released Inkling 2 Mini, a 26.4B-parameter open-weight reasoning model that leads under-100B models on DeepSWE.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-24",
+      "n_consensus": 10,
+      "pool_hits": 6,
+      "stage_hits": {
+        "relevant": 5,
+        "in_event": 5,
+        "event": 6
+      },
+      "issue_hits": 4,
+      "lead": "Nvidia's board unanimously reinstated Jensen Huang as president, CEO, and board director 11 days after his resignation.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-25",
+      "n_consensus": 2,
+      "pool_hits": 1,
+      "stage_hits": {
+        "relevant": 1,
+        "in_event": 1,
+        "event": 1
+      },
+      "issue_hits": 1,
+      "lead": "Cognition released SWE-2.1, a pure-RL model trained on Kimi K3, free on Devin paid tiers for two weeks.",
+      "lead_in_pool": false,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-26",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": null,
+      "lead_in_pool": null,
+      "lead_hit": null,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-27",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": "OpenAI's Astra 6.2 and Sol 6.2 updates drew criticism after showing significant reductions in reasoning and output tokens.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
+    {
+      "news_date": "2026-11-28",
+      "n_consensus": 0,
+      "pool_hits": 0,
+      "stage_hits": {
+        "relevant": 0,
+        "in_event": 0,
+        "event": 0
+      },
+      "issue_hits": 0,
+      "lead": "Latent Space interviewed G2i CEO Gabe Greenberg on the coding training-data market, where year-old startups make ~$100M/year from frontier labs.",
+      "lead_in_pool": true,
+      "lead_hit": false,
+      "pending": 0
+    },
     {
       "news_date": "2026-11-29",
       "n_consensus": 0,
@@ -46,7 +286,7 @@
         "in_event": 4,
         "event": 5
       },
-      "issue_hits": 0,
+      "issue_hits": 2,
       "lead": "Anthropic CEO Dario Amodei proposed AI legislation principles and delayed the next model's pretraining to January while shifting 100+ staff to safety.",
       "lead_in_pool": true,
       "lead_hit": false,
@@ -100,10 +340,10 @@
     {
       "news_date": "2026-12-04",
       "n_consensus": 4,
-      "pool_hits": 2,
+      "pool_hits": 1,
       "stage_hits": {
-        "relevant": 1,
-        "in_event": 1,
+        "relevant": 0,
+        "in_event": 0,
         "event": 1
       },
       "issue_hits": 1,
