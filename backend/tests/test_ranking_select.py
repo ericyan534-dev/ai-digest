@@ -18,7 +18,7 @@ from aidigest.ranking import memory, select, tuning
 from aidigest.ranking.models import RankedDay, Slot
 from aidigest.ranking.personal import Interests
 from aidigest.ranking.signals import Member as SigMember
-from tests.ranking_fakes import FakeLLM, save_written, shown
+from tests.ranking_fakes import FakeLLM, event, save_written, shown
 
 END = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
 START = END - timedelta(hours=24)
@@ -652,8 +652,13 @@ def test_event_type_comes_from_all_members() -> None:
         _typed("src-c", "report", "policy", 2),
     ]
     assert as_of(essay_and_reports, "opinion") == "policy"
+    # Two outlets make it news: never opinion, other when nothing concrete.
     assert as_of([_typed("src-a", "primary", "opinion"), _typed("src-b", "report", "opinion")],
-                 "other") == "opinion"  # fmt: skip
+                 "other") == "other"  # fmt: skip
+    # One outlet, however many of its items or discussions, stays an opinion.
+    one_outlet = [_typed("src-a", "primary", "opinion"), _typed("src-a", "report", "opinion", 1),
+                  _typed("forum", "discussion", "opinion", 2)]  # fmt: skip
+    assert as_of(one_outlet, "other") == "opinion"
     assert as_of([_typed("src-a", "primary", "opinion"), _typed("src-b", "report", "other")],
                  "opinion") == "other"  # fmt: skip
     # An even split leaves the primary's type standing.
@@ -786,3 +791,100 @@ def test_two_discovered_articles_from_one_publisher_cast_one_type_vote(monkeypat
     assert as_of([release, *two_publishers], "other") == "policy"
     assert select.independent_sources([release, *same_publisher]) == 2
     assert select.independent_sources([release, *two_publishers]) == 3
+
+
+# ----------------------------------------------------------- news by outlets
+def test_type_prior_has_a_floor_by_independent_outlets() -> None:
+    from aidigest.ranking.signals import type_prior
+
+    essay = event("e", event_type="opinion")
+    one = [_typed("src-a", "primary", "opinion")]
+    two = [*one, _typed("src-b", "report", "opinion", 1)]
+    three = [*two, _typed("src-c", "report", "opinion", 2)]
+    talk = [*one, _typed("forum", "discussion", "opinion", 3)]
+    assert type_prior(essay, one) == tuning.TYPE_PRIOR["opinion"]
+    assert type_prior(essay, talk) == tuning.TYPE_PRIOR["opinion"]
+    assert type_prior(essay, two) >= tuning.TYPE_PRIOR_FLOOR_2 == 0.7
+    assert type_prior(essay, three) >= tuning.TYPE_PRIOR_FLOOR_3 == 0.9
+    release = event("r", event_type="model_release")
+    assert type_prior(release, two) == tuning.TYPE_PRIOR["model_release"]
+
+
+@pytest.mark.db
+async def test_an_all_opinion_event_with_two_outlets_is_other_in_the_day(repo: Repo) -> None:
+    await _seed(repo, "proposal", event_type="opinion",
+                members=[("src-a", "primary"), ("src-b", "report")])  # fmt: skip
+    await _seed(repo, "essay", event_type="opinion")
+    llm = FakeLLM(_scripts())
+    await _rank(repo, llm)
+    body = llm.prompts["rank_list"][0].rsplit("# Events", 1)[-1]
+    assert "title: proposal\ntype: other" in body
+    assert "title: essay\ntype: opinion" in body
+
+
+# --------------------------------------------------------- developing stories
+async def _old_story(repo: Repo) -> None:
+    await _seed(repo, "a-old", at=START - timedelta(days=10), members=[("src-a", "primary")])
+    await _seed(repo, "b-fresh")
+
+
+async def _carry(repo: Repo, eid: str, placement: str) -> None:
+    await save_written(
+        repo, "daily-2026-11-25", "daily",
+        RankedDay(window_start=START - timedelta(days=8), window_end=START - timedelta(days=7),
+                  tier="notable", slots=[Slot(event_id=eid, placement=placement, rank=1)]),
+    )  # fmt: skip
+
+
+@pytest.mark.db
+async def test_an_old_story_with_new_reports_is_a_developing_candidate(repo: Repo) -> None:
+    await _old_story(repo)
+    await _attach(repo, "a-old", 1, "report", START + timedelta(hours=3))
+    await _attach(repo, "a-old", 2, "report", START + timedelta(hours=4))
+    llm = FakeLLM(_scripts())
+    day = await _rank(repo, llm)
+    assert _placements(day, "a-old") == ["lead"]
+    assert day.status["developing"] == 1
+    assert day.status["stale_dropped"] == 0
+    prompt = llm.prompts["rank_list"][0]
+    assert "a-old" in shown(prompt)
+    body = prompt.rsplit("# Events", 1)[-1]
+    assert "developing: yes, 2 new items in this window" in body
+    assert f"date: {(START + timedelta(hours=4)).date().isoformat()}" in body
+    assert "A major event at a frontier lab or a key supplier" in prompt
+    assert "Judge an event by what happened" in prompt
+    assert "An event marked as developing ranks on what is new" in prompt
+
+
+@pytest.mark.db
+async def test_discussion_alone_does_not_bring_an_old_story_back(repo: Repo) -> None:
+    await _old_story(repo)
+    await _attach(repo, "a-old", 1, "discussion", START + timedelta(hours=3))
+    day = await _rank(repo, run_model=False)
+    assert _placements(day, "a-old") == []
+    assert day.status["developing"] == 0
+
+
+@pytest.mark.db
+async def test_an_old_story_carried_as_a_brief_can_develop(repo: Repo) -> None:
+    await _old_story(repo)
+    await _carry(repo, "a-old", "brief")
+    await _attach(repo, "a-old", 1, "report", START + timedelta(hours=3))
+    day = await _rank(repo, run_model=False)
+    assert _placements(day, "a-old") != []
+    assert day.status["developing"] == 1
+
+
+@pytest.mark.db
+async def test_an_old_lead_comes_back_only_as_an_update_with_a_new_primary(repo: Repo) -> None:
+    await _old_story(repo)
+    await _carry(repo, "a-old", "lead")
+    await _attach(repo, "a-old", 1, "report", START + timedelta(hours=3))
+    await _attach(repo, "a-old", 2, "report", START + timedelta(hours=4))
+    day = await _rank(repo, run_model=False)
+    assert _placements(day, "a-old") == []
+    assert day.status["developing"] == 0
+    await _attach(repo, "a-old", 3, "primary", START + timedelta(hours=5))
+    day = await _rank(repo, run_model=False)
+    assert _placements(day, "a-old") == ["update"]
+    assert _placements(day, "b-fresh") == ["lead"]

@@ -13,6 +13,7 @@ The list is in no particular order; do not read anything into a card's position.
 - Engagement is evidence of attention, not of importance. A heavily upvoted opinion is still an opinion.
 - The reverse also holds. An item that one source carried and few people read is rarely the day's news, whatever its type: a release from an unknown author with a handful of upvotes ranks below news that several sources carry or that many people are discussing.
 - An event that continues an earlier one ranks on what is new in it, not on the original story.
+- An event marked as developing ranks on what is new in this window; if the new development is itself major, it can lead.
 - Judge each event once, even if two cards look alike.
 
 # Headline policy

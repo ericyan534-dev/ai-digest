@@ -71,8 +71,8 @@ _REPEAT_PLACEMENTS = frozenset({"lead", "top", "update"})
 
 # ------------------------------------------------------------------ loading
 async def _window_events(repo: Repo, start: datetime, end: datetime) -> list[Event]:
-    """Open events first seen in ``[start, end)``, and older open events with a primary
-    item published in it (kept later only when an earlier issue carried them)."""
+    """Open events first seen in ``[start, end)``, and older open events that gained a
+    member carrying them (not a recap, discussion or reaction) published in it."""
     async with repo.connection() as conn:
         cur = await conn.execute(
             """
@@ -80,7 +80,8 @@ async def _window_events(repo: Repo, start: datetime, end: datetime) -> list[Eve
             WHERE status = 'open' AND first_seen_at >= %(start)s AND first_seen_at < %(end)s
             UNION
             SELECT e.id FROM events e
-            JOIN event_items ei ON ei.event_id = e.id AND ei.role = 'primary'
+            JOIN event_items ei ON ei.event_id = e.id
+                 AND ei.role NOT IN ('recap', 'discussion', 'reaction')
             JOIN items i ON i.id = ei.item_id
             WHERE e.status = 'open' AND e.first_seen_at < %(start)s
               AND i.published_at >= %(start)s AND i.published_at < %(end)s
@@ -201,8 +202,9 @@ def _as_of_type(
     stands unless a different concrete type is backed by a strictly greater
     total authority than the primary's type; with no concrete primary, the
     heaviest type wins, ties to the highest single authority, then the earliest.
-    ``opinion`` only when every voter is an opinion; ``other`` when none is
-    concrete. Without any facts, ``stored``.
+    ``opinion`` only when every voter is an opinion and fewer than
+    ``NEWS_MIN_OUTLETS`` independent outlets carry the event; ``other`` when none
+    is concrete otherwise. Without any facts, ``stored``.
     """
     with_facts = [m for m in members if m.role != "recap" and m.facts is not None]
     voters = [m for m in with_facts if m.role not in _TALK] or with_facts
@@ -210,6 +212,9 @@ def _as_of_type(
         return stored
     concrete = [m for m in voters if _fact_type(m) not in _VAGUE]
     if not concrete:
+        # Several outlets carrying it make it news, whatever form the items take.
+        if independent_sources(members) >= tuning.NEWS_MIN_OUTLETS:
+            return "other"
         return "opinion" if all(_fact_type(m) == "opinion" for m in voters) else "other"
 
     if primary is None:
@@ -437,7 +442,28 @@ async def rank_window(
     carried = await _carried(
         repo, [e.id for e in events], before=start, written_only=memory_written_only
     )
-    events = [e for e in events if e.first_seen_at >= start or e.id in carried]
+    # An older event is here because it gained a carrying member in the window;
+    # unless it already led, was a top story or an update (then only the update
+    # rule applies), it is a developing story: an ordinary candidate dated by its
+    # newest member in the window.
+    new_in_window = {
+        e.id: [m for m in members[e.id] if start <= m.item.published_at < end]
+        for e in events
+        if e.first_seen_at < start
+    }
+    developing = {
+        eid
+        for eid, fresh in new_in_window.items()
+        if fresh and not (carried.get(eid, set()) & _REPEAT_PLACEMENTS)
+    }
+    events = [
+        e.model_copy(
+            update={"event_date": max(m.item.published_at for m in new_in_window[e.id]).date()}
+        )
+        if e.id in developing
+        else e
+        for e in events
+    ]
     if not events:
         return RankedDay(
             window_start=start,
@@ -476,10 +502,19 @@ async def rank_window(
         and (s.event.id not in funnel or s.signals.breadth >= tuning.PAPER_AS_NEWS_BREADTH)
     ]
     papers = [s for s in scored if s.event.id in funnel and s.event.id not in repeats]
-    stale = {s.event.id for s in news if _is_stale(s.event, members[s.event.id], start)}
+    stale = {
+        s.event.id
+        for s in news
+        if s.event.id not in developing and _is_stale(s.event, members[s.event.id], start)
+    }
     contenders = [s for s in news if s.event.id not in stale]
 
-    cards = {s.event.id: card(s, members[s.event.id]) for s in scored}
+    cards = {
+        s.event.id: card(s, members[s.event.id], developing=len(new_in_window.get(s.event.id, [])))
+        if s.event.id in developing
+        else card(s, members[s.event.id])
+        for s in scored
+    }
     interests = interests or load_interests()
     vectors = await embed_interests(interests, llm=llm)
     mean = await _corpus_mean(repo, start, events)
@@ -646,6 +681,7 @@ async def rank_window(
         "papers_trend": papers_result.trend,
         "papers_degraded": papers_result.degraded,
         "forced_candidates": forced_added,
+        "developing": len(developing),
         "lead_strength": top_event.strength if top_event is not None else 0.0,
         "metrics_asof_fallback": member_fallbacks + reference_fallbacks,
         "slot_scores": {

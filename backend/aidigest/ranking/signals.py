@@ -164,9 +164,7 @@ def carrying_sources(
     return {
         source_identity(m.item)
         for m in members
-        if m.role not in _NOT_CARRYING
-        and not aggregator(m.item.source)
-        and not is_fallback(m.item)
+        if m.role not in _NOT_CARRYING and not aggregator(m.item.source) and not is_fallback(m.item)
     }
 
 
@@ -211,6 +209,22 @@ def percentile(value: float, reference: list[float]) -> float:
     return bisect_right(sorted(reference), value) / len(reference)
 
 
+def type_prior(
+    event: Event,
+    members: list[Member],
+    *,
+    aggregator: Callable[[str], bool] = configured_aggregator,
+) -> float:
+    """The prior for the event's type, raised to a floor that grows with independent outlets."""
+    prior = tuning.TYPE_PRIOR.get(event.event_type, tuning.TYPE_PRIOR["other"])
+    outlets = independent_sources(members, aggregator=aggregator)
+    if outlets >= 3:
+        return max(prior, tuning.TYPE_PRIOR_FLOOR_3)
+    if outlets >= 2:
+        return max(prior, tuning.TYPE_PRIOR_FLOOR_2)
+    return prior
+
+
 def compute(
     event: Event,
     members: list[Member],
@@ -230,7 +244,6 @@ def compute(
 
     def found(item: Item) -> bool:
         return is_found(item, discovery)
-
 
     def authority_of(item: Item) -> float:
         return publisher_authority(item) if found(item) else authority(item.source)
@@ -273,6 +286,6 @@ def compute(
         attention=attention,
         pickup=pickup,
         authority=source_authority,
-        type_prior=tuning.TYPE_PRIOR.get(event.event_type, tuning.TYPE_PRIOR["other"]),
+        type_prior=type_prior(event, members, aggregator=aggregator),
         novelty=tuning.FOLLOW_UP_NOVELTY if has_parent else 1.0,
     )

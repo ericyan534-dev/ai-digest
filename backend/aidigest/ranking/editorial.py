@@ -123,8 +123,12 @@ def _primary_fact(scored: ScoredEvent, members: list[Member]) -> str:
     return ""
 
 
-def card(scored: ScoredEvent, members: list[Member]) -> str:
-    """A few plain lines describing an event for the model to judge."""
+def card(scored: ScoredEvent, members: list[Member], *, developing: int = 0) -> str:
+    """A few plain lines describing an event for the model to judge.
+
+    ``developing`` is the number of new items an older event gained in the window;
+    when positive the card says the story is developing.
+    """
     event = scored.event
     when = event.event_date or event.first_seen_at.date()
 
@@ -147,20 +151,21 @@ def card(scored: ScoredEvent, members: list[Member]) -> str:
     engagement = f"{best[0]:g} {best[1]} on {best[2]}" if best else "none recorded"
 
     follow_up = "yes, continues an earlier event" if event.parent_event_id else "no"
-    return "\n".join(
-        [
-            f"title: {one_line(event.title)}",
-            f"type: {event.event_type} (topic: {event.topic})",
-            f"date: {when.isoformat()}",
-            f"sources: {sources}",
-            f"sources carrying it: {independent_sources(members)}",
-            f"independent outlets besides the primary: "
-            f"{outlets_besides_primary(members, _primary_member(scored, members))}",
-            f"fact: {_primary_fact(scored, members) or '(none)'}",
-            f"engagement: {engagement}",
-            f"follow-up: {follow_up}",
-        ]
-    )
+    lines = [
+        f"title: {one_line(event.title)}",
+        f"type: {event.event_type} (topic: {event.topic})",
+        f"date: {when.isoformat()}",
+        f"sources: {sources}",
+        f"sources carrying it: {independent_sources(members)}",
+        f"independent outlets besides the primary: "
+        f"{outlets_besides_primary(members, _primary_member(scored, members))}",
+        f"fact: {_primary_fact(scored, members) or '(none)'}",
+        f"engagement: {engagement}",
+        f"follow-up: {follow_up}",
+    ]
+    if developing:
+        lines.append(f"developing: yes, {developing} new items in this window")
+    return "\n".join(lines)
 
 
 # -------------------------------------------------------------- checklists

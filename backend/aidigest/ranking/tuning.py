@@ -28,6 +28,13 @@ FOLLOW_UP_NOVELTY = 0.6
 
 # Rank fusion: each signal contributes weight / (FUSION_K + rank).
 FUSION_K = 60
+
+# Type prior floor by independent outlets: news several outlets carry is news,
+# whatever form its items take.
+TYPE_PRIOR_FLOOR_2 = 0.7
+# An event this many independent outlets carry is never typed opinion.
+NEWS_MIN_OUTLETS = 2
+TYPE_PRIOR_FLOOR_3 = 0.9
 FUSION_WEIGHTS: dict[str, float] = {
     "breadth": 1.5,
     "attention": 1.5,
