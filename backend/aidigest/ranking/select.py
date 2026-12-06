@@ -28,12 +28,14 @@ from datetime import datetime, timedelta
 from aidigest.db.repo import Repo
 from aidigest.events import store
 from aidigest.events.candidates import corpus_mean
-from aidigest.events.models import Event
+from aidigest.events.facts import PAPER_SOURCES
+from aidigest.events.models import Event, EventType
 from aidigest.events.text import tokens
 from aidigest.ingest.enrich_store import discussion_counts, metrics_as_of
 from aidigest.llm.base import LLMClient
+from aidigest.models import Item
 from aidigest.ranking import memory, tuning
-from aidigest.ranking.editorial import card, checklists, load_policy, rank_list
+from aidigest.ranking.editorial import card, checklists, load_policy, offer, rank_list
 from aidigest.ranking.fusion import fuse
 from aidigest.ranking.models import Placement, RankedDay, ScoredEvent, Slot
 from aidigest.ranking.papers import PaperResult, has_code, select_papers
@@ -45,10 +47,24 @@ from aidigest.ranking.personal import (
     rerank,
     score,
 )
-from aidigest.ranking.signals import Member, compute, metrics_engagement
+from aidigest.ranking.signals import (
+    Member,
+    compute,
+    configured_authority,
+    independent_sources,
+    is_found,
+    metrics_engagement,
+    publisher_authority,
+    source_identity,
+)
 from aidigest.ranking.tier import day_tier
 
 logger = logging.getLogger("aidigest.ranking.select")
+
+# Types that say nothing about what happened; any other type is concrete.
+_VAGUE = frozenset({"opinion", "other"})
+# Roles that talk about an event rather than report it; they do not vote on its type.
+_TALK = frozenset({"discussion", "reaction"})
 
 _REPEAT_PLACEMENTS = frozenset({"lead", "top", "update"})
 
@@ -149,9 +165,10 @@ def _as_of_event(event: Event, members: list[Member]) -> Event:
     """The event as its members published before the cutoff describe it.
 
     The primary item is the earliest-published primary-role member, else the
-    earliest member (as the store chooses it); the title and type come from that
-    item's facts, the embedding from all the members. A later headline or a
-    later primary therefore cannot leak into a past day.
+    earliest member (as the store chooses it), and the title comes from that
+    item's facts. The type comes from all the members (``_as_of_type``) and the
+    embedding from all of them too. A later headline or a later primary
+    therefore cannot leak into a past day.
     """
     primaries = [m for m in members if m.role == "primary"]
     lead = min(primaries or members, key=lambda m: (m.item.published_at, m.item.id))
@@ -160,9 +177,89 @@ def _as_of_event(event: Event, members: list[Member]) -> Event:
         update={
             "primary_item_id": lead.item.id,
             "title": (facts.what if facts is not None and facts.what else lead.item.title),
-            "event_type": facts.event_type if facts is not None else event.event_type,
+            "event_type": _as_of_type(members, event.event_type, lead),
             "embedding": _as_of_embedding(members),
         }
+    )
+
+
+def _authority(item: Item) -> float:
+    """Authority an item carries: its publisher's when found through a discovery feed,
+    else its source's."""
+    return publisher_authority(item) if is_found(item) else configured_authority(item.source)
+
+
+def _as_of_type(
+    members: list[Member], stored: EventType, primary: Member | None = None
+) -> EventType:
+    """The event's type, voted on by the outlets that carry it.
+
+    Voters are non-recap members with facts, discussion threads and reactions
+    aside (they vote only when nothing else has facts). Each outlet
+    (``source_identity``) votes once, with the type of its earliest concrete
+    member, weighted by its source's authority. The primary's concrete type
+    stands unless a different concrete type is backed by a strictly greater
+    total authority than the primary's type; with no concrete primary, the
+    heaviest type wins, ties to the highest single authority, then the earliest.
+    ``opinion`` only when every voter is an opinion; ``other`` when none is
+    concrete. Without any facts, ``stored``.
+    """
+    with_facts = [m for m in members if m.role != "recap" and m.facts is not None]
+    voters = [m for m in with_facts if m.role not in _TALK] or with_facts
+    if not voters:
+        return stored
+    concrete = [m for m in voters if _fact_type(m) not in _VAGUE]
+    if not concrete:
+        return "opinion" if all(_fact_type(m) == "opinion" for m in voters) else "other"
+
+    if primary is None:
+        primaries = [m for m in members if m.role == "primary"]
+        primary = min(primaries or members, key=_earliest)
+    ballots: dict[str, Member] = {}
+    for m in sorted(concrete, key=lambda m: (m is not primary, *_earliest(m))):
+        ballots.setdefault(source_identity(m.item), m)
+    weight: dict[EventType, float] = {}
+    for m in ballots.values():
+        t = _fact_type(m)
+        weight[t] = weight.get(t, 0.0) + _authority(m.item)
+
+    primary_type = _fact_type(primary) if primary in concrete else None
+    if primary_type is not None:
+        rival = max((t for t in weight if t != primary_type), key=lambda t: weight[t], default=None)
+        if rival is None or weight[rival] <= weight[primary_type]:
+            return primary_type
+        return rival
+    best = max(weight.values())
+    tied = [m for m in ballots.values() if weight[_fact_type(m)] == best]
+    pick = min(tied, key=lambda m: (-_authority(m.item), *_earliest(m)))
+    return _fact_type(pick)
+
+
+def _fact_type(m: Member) -> EventType:
+    return m.facts.event_type if m.facts is not None else "other"
+
+
+def _earliest(m: Member) -> tuple[datetime, str]:
+    return (m.item.published_at, m.item.id)
+
+
+def _is_paper(event: Event, members: list[Member]) -> bool:
+    """A paper for the papers funnel: typed ``paper`` with its primary from a paper source."""
+    m = _primary(event, members)
+    return event.event_type == "paper" and m is not None and m.item.source in PAPER_SOURCES
+
+
+def _forced(event: Event, members: list[Member]) -> bool:
+    """News the list ranking must see whatever its fused place: carried by several
+    independent sources, or a release, deal, policy or incident from an authoritative one.
+    Discussion threads and reactions count towards neither."""
+    if independent_sources(members) >= tuning.FORCED_MIN_SOURCES:
+        return True
+    return event.event_type in tuning.FORCED_TYPES and any(
+        m.role != "recap"
+        and m.role not in _TALK
+        and _authority(m.item) >= tuning.FORCED_MIN_AUTHORITY
+        for m in members
     )
 
 
@@ -371,13 +468,14 @@ async def rank_window(
     by_id = {s.event.id: s for s in scored}
 
     repeats = {eid for eid, places in carried.items() if places & _REPEAT_PLACEMENTS}
+    funnel = {s.event.id for s in scored if _is_paper(s.event, members[s.event.id])}
     news = [
         s
         for s in scored
         if s.event.id not in repeats
-        and (s.event.event_type != "paper" or s.signals.breadth >= tuning.PAPER_AS_NEWS_BREADTH)
+        and (s.event.id not in funnel or s.signals.breadth >= tuning.PAPER_AS_NEWS_BREADTH)
     ]
-    papers = [s for s in scored if s.event.event_type == "paper" and s.event.id not in repeats]
+    papers = [s for s in scored if s.event.id in funnel and s.event.id not in repeats]
     stale = {s.event.id for s in news if _is_stale(s.event, members[s.event.id], start)}
     contenders = [s for s in news if s.event.id not in stale]
 
@@ -390,15 +488,26 @@ async def rank_window(
     # Lead and top stories: editorial order, never muted or personalised.
     quiet_votes = 0
     order_ids = [s.event.id for s in contenders]
+    forced = {
+        s.event.id: independent_sources(members[s.event.id])
+        for s in contenders
+        if _forced(s.event, members[s.event.id])
+    }
+    offered = offer(contenders, forced)
+    forced_added = len(offered) - min(len(contenders), tuning.RANK_LIST_SIZE)
     if run_model and contenders:
-        found, lost = await checklists(contenders[: tuning.CHECKLIST_TOP], cards, llm=llm)
+        offered_set = set(offered)
+        found, lost = await checklists(
+            [s for s in contenders if s.event.id in offered_set], cards, llm=llm
+        )
         if lost:
             degraded.append("checklist")
         for eid, checklist in found.items():
             by_id[eid] = by_id[eid].model_copy(update={"checklist": checklist})
         ranked = await rank_list(
-            contenders, cards, llm=llm, policy=load_policy(), seed=end.date().isoformat()
-        )
+            contenders, cards, llm=llm, policy=load_policy(), seed=end.date().isoformat(),
+            forced=forced,
+        )  # fmt: skip
         if ranked.degraded:
             degraded.append("rank_list")
         quiet_votes = ranked.quiet_votes
@@ -422,7 +531,8 @@ async def rank_window(
     placed += [(s.event.id, "top", "") for s in tops]
     taken = {eid for eid, _, _ in placed}
 
-    # Briefs: the remaining news in the reader's order, mutes applied.
+    # Briefs: first the next events in the list ranking's order, then the rest
+    # of the news in the reader's order; mutes apply to both.
     query_tokens = [tokens(q) for q in interests.queries]
     mute_counts: Counter[str] = Counter({m: 0 for m in interests.mutes})
     muted: set[str] = set()
@@ -438,13 +548,21 @@ async def rank_window(
         logger.info("muted %s %s (%r) by %r", what, s.event.id, s.event.title, hit)
         return True
 
+    def brief_muted(s: ScoredEvent) -> bool:
+        text = _primary_text(s.event, members[s.event.id])
+        return mute(s, f"{text}\n{cards[s.event.id]}", "brief")
+
+    editorial = [s.event.id for s in order if s.event.id not in taken and not brief_muted(s)][
+        : tuning.BRIEF_EDITORIAL
+    ]
+    placed += [(eid, "brief", "") for eid in editorial]
+    taken |= set(editorial)
+
     brief_pool: list[ScoredEvent] = []
     for s in news:
-        if s.event.id in taken:
+        if s.event.id in taken or brief_muted(s):
             continue
         text = _primary_text(s.event, members[s.event.id])
-        if mute(s, f"{text}\n{cards[s.event.id]}", "brief"):
-            continue
         personal = score(s.event, text, query_vectors=vectors.queries,
                          query_tokens=query_tokens, mean=mean)  # fmt: skip
         brief_pool.append(s.model_copy(update={"personal": personal}))
@@ -457,7 +575,7 @@ async def rank_window(
     else:
         brief_pool.sort(key=lambda s: (-s.personal, -s.fused, s.event.id))
         brief_ids = [s.event.id for s in brief_pool]
-    placed += [(eid, "brief", "") for eid in brief_ids[: tuning.BRIEF_COUNT]]
+    placed += [(eid, "brief", "") for eid in brief_ids[: tuning.BRIEFS - len(editorial)]]
 
     # Papers: muted by title keyword or meaning, then the funnel.
     paper_pool: list[ScoredEvent] = []
@@ -527,6 +645,7 @@ async def rank_window(
         "mutes": dict(mute_counts),
         "papers_trend": papers_result.trend,
         "papers_degraded": papers_result.degraded,
+        "forced_candidates": forced_added,
         "lead_strength": top_event.strength if top_event is not None else 0.0,
         "metrics_asof_fallback": member_fallbacks + reference_fallbacks,
         "slot_scores": {

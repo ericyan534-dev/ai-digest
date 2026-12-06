@@ -549,3 +549,18 @@ async def test_run_daily_persists_classified_tiers(wired: FakeRepo) -> None:
         "The post-classify_day upsert must include at least one non-MINOR tier; "
         f"got tiers={tiers!r}"
     )
+
+
+def test_a_discovery_feed_item_is_an_ordinary_item_in_the_legacy_pool() -> None:
+    from aidigest.process._signals import authority, engagement_score, is_aggregator_item
+
+    item = Item.create(
+        source="rss:techmeme",
+        family=Family.META,
+        title="Lab publishes a safety framework",
+        url="https://www.example.com/news/framework",
+        raw={"via": "https://www.techmeme.com/261205/p1#a261205p1", "publisher": "Example"},
+    )
+    assert not is_aggregator_item(item)
+    assert 0.0 <= authority(item) <= 1.0 and engagement_score(item) == 0.0
+    assert [it.id for it in pipeline.balanced_pool([item], per_source=20)] == [item.id]

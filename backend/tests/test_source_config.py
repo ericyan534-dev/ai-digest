@@ -164,3 +164,19 @@ def test_ainews_arrives_through_latent_space() -> None:
     latent = source_by_name("rss:latent-space")
     assert latent is not None and latent.is_recap_title("[AINews] A quiet day")
     assert source_by_name("smol.ai").enabled is False  # type: ignore[union-attr]
+
+
+def test_techmeme_is_a_discovery_source_not_an_aggregator() -> None:
+    spec = source_by_name("rss:techmeme")
+    assert spec is not None
+    assert (spec.discovery, spec.aggregator, spec.authority) == (True, False, 0.8)
+
+
+def test_a_source_cannot_be_both_aggregator_and_discovery(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "sources:\n  - {name: rss:both, kind: rss, family: meta, aggregator: true, discovery: true,"
+        " params: {url: u}}\n",
+    )
+    with pytest.raises(SourceConfigError, match="rss:both.*both aggregator and discovery"):
+        load_sources(path)

@@ -90,7 +90,8 @@ sources:
   - name: rss:techmeme
     kind: rss
     family: meta
-    aggregator: true
+    authority: 0.8
+    discovery: true
     params: {url: "https://www.techmeme.com/feed.xml"}
   - name: github:releases
     kind: github_releases

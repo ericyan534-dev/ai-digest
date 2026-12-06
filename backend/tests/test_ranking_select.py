@@ -17,6 +17,7 @@ from aidigest.models import Family, Item
 from aidigest.ranking import memory, select, tuning
 from aidigest.ranking.models import RankedDay, Slot
 from aidigest.ranking.personal import Interests
+from aidigest.ranking.signals import Member as SigMember
 from tests.ranking_fakes import FakeLLM, save_written, shown
 
 END = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
@@ -40,8 +41,12 @@ async def _seed(
     what: str = "",
     metrics: dict[str, Any] | None = None,
     abstract: str = "",
+    types: list[EventType] | None = None,
 ) -> str:
-    """An event first seen at ``at`` with one item per member, all published at ``published``."""
+    """An event first seen at ``at`` with one item per member, all published at ``published``.
+
+    Every member's facts carry ``event_type`` unless ``types`` gives one per member.
+    """
     members = members or [("src-a", "primary")]
     when = published or at
     items = [
@@ -65,10 +70,10 @@ async def _seed(
                 item_id=it.id,
                 relevant=True,
                 kind="announcement",
-                event_type=event_type,
+                event_type=types[k] if types else event_type,
                 what=what or title or eid,
             )
-            for it in items
+            for k, it in enumerate(items)
         ],
     )
     event = Event(
@@ -103,6 +108,11 @@ async def _attach(repo: Repo, eid: str, n: int, role: Role, published: datetime)
 
 def _wide(n: int) -> list[Member]:
     return [("src-a", "primary"), *[(f"src-{k}", "report") for k in range(1, n)]]
+
+
+def _paper(n: int) -> list[Member]:
+    """A paper from a paper source, reported by ``n - 1`` other sources."""
+    return [("arxiv", "primary"), *[(f"src-{k}", "report") for k in range(1, n)]]
 
 
 def _alphabetical(prompt: str) -> dict[str, Any]:
@@ -189,8 +199,10 @@ async def test_mutes_remove_a_brief_but_never_the_lead(repo: Repo) -> None:
 
 @pytest.mark.db
 async def test_a_widely_covered_paper_is_news_and_a_paper(repo: Repo) -> None:
-    await _seed(repo, "wide-paper", event_type="paper", members=_wide(5), abstract="Result.")
-    await _seed(repo, "narrow-paper", event_type="paper", abstract="Another result.")
+    await _seed(repo, "wide-paper", event_type="paper", members=_paper(5), abstract="Result.")
+    await _seed(
+        repo, "narrow-paper", event_type="paper", members=_paper(1), abstract="Another result."
+    )
     for k in range(3):
         await _seed(repo, f"news{k}", members=_wide(2))
     llm = FakeLLM(_scripts())
@@ -224,7 +236,7 @@ async def test_slot_order_and_continuous_ranks(repo: Repo) -> None:
 async def _fill_lead_top_and_briefs(repo: Repo) -> None:
     for k in range(1 + tuning.TOP_STORIES):
         await _seed(repo, f"news{k}", members=_wide(6))
-    for k in range(tuning.BRIEF_COUNT):
+    for k in range(tuning.BRIEFS):
         await _seed(repo, f"filler{k:02d}", members=_wide(3))
 
 
@@ -255,9 +267,12 @@ async def test_a_stale_event_cannot_lead(repo: Repo) -> None:
 # ---------------------------------------------------------------- degraded
 @pytest.mark.db
 async def test_unusable_model_replies_still_give_a_full_day(repo: Repo) -> None:
-    await _seed(repo, "paper", event_type="paper", abstract="Result.")
-    for k in range(8):
-        await _seed(repo, f"e{k}", members=_wide(8 - k))
+    await _seed(repo, "paper", event_type="paper", members=_paper(1), abstract="Result.")
+    # Enough events to fill the lead, the top stories and the editorial briefs
+    # and still leave some for the personal rerank.
+    n = 1 + tuning.TOP_STORIES + tuning.BRIEF_EDITORIAL + 2
+    for k in range(n):
+        await _seed(repo, f"e{k:02d}", members=_wide(n - k))
     llm = FakeLLM(
         {
             "event_checklist": "not json",
@@ -267,7 +282,7 @@ async def test_unusable_model_replies_still_give_a_full_day(repo: Repo) -> None:
         }
     )
     day = await _rank(repo, llm)
-    assert _placements(day, "e0") == ["lead"]
+    assert _placements(day, "e00") == ["lead"]
     assert len([s for s in day.slots if s.placement == "top"]) == tuning.TOP_STORIES
     assert _placements(day, "paper") == ["paper"]
     assert set(day.degraded) == {"checklist", "rank_list", "personal_rerank", "papers"}
@@ -374,7 +389,7 @@ async def test_rank_and_save_defaults_to_a_36_hour_window(repo: Repo) -> None:
 
 @pytest.mark.db
 async def test_ranked_view_returns_candidates_in_rank_order(repo: Repo) -> None:
-    await _seed(repo, "wide-paper", event_type="paper", members=_wide(5), abstract="Result.")
+    await _seed(repo, "wide-paper", event_type="paper", members=_paper(5), abstract="Result.")
     for k in range(4):
         await _seed(repo, f"news{k}", members=_wide(4 - k), what=f"Fact {k}.")
     day = await select.rank_and_save(
@@ -496,7 +511,7 @@ async def test_a_merged_lead_with_a_new_primary_in_the_window_is_an_update(repo:
 async def test_a_mute_hit_on_a_wide_paper_counts_once(repo: Repo) -> None:
     for k in range(1 + tuning.TOP_STORIES):
         await _seed(repo, f"news{k}", members=_wide(8))
-    await _seed(repo, "wide", title="Crypto paper", event_type="paper", members=_wide(5))
+    await _seed(repo, "wide", title="Crypto paper", event_type="paper", members=_paper(5))
     day = await _rank(repo, run_model=False)
     assert _placements(day, "wide") == []
     assert day.status["mutes"] == {"crypto": 1}
@@ -618,3 +633,156 @@ async def test_rank_window_ignores_unwritten_days_unless_asked(repo: Repo) -> No
     finally:
         select_module._carried = original
     assert inspected == [True, False]
+
+
+# ------------------------------------------------------- types and offering
+def _typed(source: str, role: Role, event_type: EventType, hour: int = 0) -> SigMember:
+    item = Item(id=f"{source}-{hour}", source=source, family=Family.INDUSTRY,
+                url=f"https://example.com/{source}/{hour}", title="t",
+                published_at=START + timedelta(hours=hour))  # fmt: skip
+    facts = ItemFacts(item_id=item.id, relevant=True, kind="report", event_type=event_type)
+    return SigMember(item=item, facts=facts, role=role)
+
+
+def test_event_type_comes_from_all_members() -> None:
+    as_of = select._as_of_type
+    essay_and_reports = [
+        _typed("src-a", "primary", "opinion"),
+        _typed("src-b", "report", "policy", 1),
+        _typed("src-c", "report", "policy", 2),
+    ]
+    assert as_of(essay_and_reports, "opinion") == "policy"
+    assert as_of([_typed("src-a", "primary", "opinion"), _typed("src-b", "report", "opinion")],
+                 "other") == "opinion"  # fmt: skip
+    assert as_of([_typed("src-a", "primary", "opinion"), _typed("src-b", "report", "other")],
+                 "opinion") == "other"  # fmt: skip
+    # An even split leaves the primary's type standing.
+    tie = [_typed("src-a", "primary", "funding", 2), _typed("src-b", "report", "product", 1)]
+    assert as_of(tie, "other") == "funding"
+    # With no concrete primary, an even split goes to the earliest outlet.
+    essay = _typed("src-a", "primary", "opinion")
+    split = [
+        essay,
+        _typed("src-b", "report", "funding", 2),
+        _typed("src-c", "report", "product", 1),
+    ]
+    assert as_of(split, "other") == "product"
+    # Recaps do not vote; with no facts at all the stored type stands.
+    recap = _typed("digest", "recap", "model_release")
+    assert as_of([recap, _typed("src-a", "primary", "funding")], "other") == "funding"
+    assert as_of([SigMember(item=recap.item, facts=None, role="primary")], "incident") == "incident"
+
+
+def test_event_type_ties_go_to_the_higher_authority_source(monkeypatch) -> None:
+    monkeypatch.setattr(select, "configured_authority", lambda s: 0.9 if s == "lab" else 0.5)
+    tie = [_typed("src-a", "report", "product", 1), _typed("lab", "primary", "funding", 2)]
+    assert select._as_of_type(tie, "other") == "funding"
+
+
+@pytest.mark.db
+async def test_an_essay_led_event_with_policy_reports_is_policy(repo: Repo) -> None:
+    await _seed(repo, "essay", title="Founder proposes rules",
+                members=[("src-a", "primary"), ("src-b", "report"), ("src-c", "report")],
+                types=["opinion", "policy", "policy"])  # fmt: skip
+    llm = FakeLLM(_scripts())
+    await _rank(repo, llm)
+    body = llm.prompts["rank_list"][0].rsplit("# Events", 1)[-1]
+    assert "title: Founder proposes rules\ntype: policy" in body
+    assert "sources carrying it: 3" in body
+    assert "independent outlets besides the primary: 2" in body
+
+
+@pytest.mark.db
+async def test_a_paper_from_a_blog_stays_in_the_main_list(repo: Repo) -> None:
+    await _seed(repo, "blog-paper", event_type="paper", members=_wide(3), abstract="Result.")
+    llm = FakeLLM(_scripts())
+    day = await _rank(repo, llm)
+    assert _placements(day, "blog-paper") == ["lead"]
+    assert llm.calls["paper_read"] == 0
+    assert day.papers_trend_ids == []
+
+
+@pytest.mark.db
+async def test_widely_carried_news_outside_the_fused_top_is_offered(repo: Repo) -> None:
+    # Single-source releases, each picked up by a recap, outrank the two-source
+    # event on fusion; it is offered anyway.
+    for k in range(tuning.RANK_LIST_SIZE):
+        await _seed(repo, f"single{k:02d}", event_type="model_release",
+                    members=[("src-a", "primary"), ("digest", "recap")])  # fmt: skip
+    await _seed(repo, "pair", members=[("src-a", "primary"), ("src-b", "report")])
+    llm = FakeLLM(_scripts())
+    day = await _rank(repo, llm)
+    prompt = llm.prompts["rank_list"][0]
+    assert "pair" in shown(prompt)
+    assert len(shown(prompt)) == tuning.RANK_LIST_SIZE + 1
+    assert any("pair" in shown(p) for p in llm.prompts["event_checklist"])
+    assert day.status["forced_candidates"] == 1
+
+
+@pytest.mark.db
+async def test_briefs_take_the_model_order_first_then_the_reader(repo: Repo) -> None:
+    n = 1 + tuning.TOP_STORIES + tuning.BRIEF_EDITORIAL + 3
+    names = [f"a{k:02d}" for k in range(n)]
+    for k, name in enumerate(names):
+        title = f"{name} crypto" if name == "a07" else name
+        # fused order is the reverse of the alphabetical order the model returns
+        await _seed(repo, name, title=title, members=_wide(3 + k))
+    llm = FakeLLM(_scripts())
+    day = await _rank(repo, llm)
+    briefs = [s.event_id for s in day.slots if s.placement == "brief"]
+    editorial = [x for x in names[1 + tuning.TOP_STORIES :] if x != "a07"]
+    assert briefs[: tuning.BRIEF_EDITORIAL] == editorial[: tuning.BRIEF_EDITORIAL]
+    assert sorted(briefs[tuning.BRIEF_EDITORIAL :]) == editorial[tuning.BRIEF_EDITORIAL :]
+    assert "a07" not in briefs and day.status["mutes"] == {"crypto": 1}
+    assert [s.event_id for s in day.slots if s.placement == "lead"] == ["a00"]
+
+
+def test_type_votes_once_per_outlet_and_discussions_do_not_vote(monkeypatch) -> None:
+    monkeypatch.setattr(select, "configured_authority", lambda s: 0.9 if s == "lab" else 0.5)
+    as_of = select._as_of_type
+    release = _typed("lab", "primary", "model_release")
+    threads = [_typed("forum", "discussion", "product", k) for k in range(1, 6)]
+    assert as_of([release, *threads], "other") == "model_release"
+    one_outlet = [_typed("news", "report", "product", k) for k in range(1, 4)]
+    assert as_of([release, *one_outlet], "other") == "model_release"
+    # Two outlets (1.0) outweigh the primary (0.9); one (0.5) does not.
+    two = [_typed("news", "report", "policy", 1), _typed("wire", "report", "policy", 2)]
+    assert as_of([release, *two], "other") == "policy"
+    assert as_of([release, two[0]], "other") == "model_release"
+    # An event made only of discussion still gets a type from it.
+    assert as_of(threads, "other") == "product"
+
+
+def test_discussions_do_not_force_an_event_onto_the_list() -> None:
+    event = Event(id="e", title="t", event_type="product", topic="other", entities=[],
+                  event_date=START.date(), first_seen_at=START, last_update_at=START,
+                  primary_item_id=None)  # fmt: skip
+    talk = [_typed("src-a", "primary", "product"), _typed("forum", "discussion", "product", 1)]
+    assert not select._forced(event, talk)
+    carried = [_typed("src-a", "primary", "product"), _typed("src-b", "report", "product", 1)]
+    assert select._forced(event, carried)
+
+
+def _discovered(url: str, event_type: EventType, hour: int) -> SigMember:
+    item = Item(id=f"d-{hour}", source="rss:techmeme", family=Family.META, url=url, title="t",
+                published_at=START + timedelta(hours=hour),
+                raw={"via": f"https://www.techmeme.com/p{hour}"})  # fmt: skip
+    facts = ItemFacts(item_id=item.id, relevant=True, kind="report", event_type=event_type)
+    return SigMember(item=item, facts=facts, role="report")
+
+
+def test_two_discovered_articles_from_one_publisher_cast_one_type_vote(monkeypatch) -> None:
+    monkeypatch.setattr(select, "configured_authority", lambda s: 0.9 if s == "lab" else 0.5)
+    as_of = select._as_of_type
+    release = _typed("lab", "primary", "model_release")
+    same_publisher = [
+        _discovered("https://www.bloomberg.com/news/a", "policy", 1),
+        _discovered("https://bloomberg.com/news/b", "policy", 2),
+    ]
+    # One outlet at the discovered-publisher authority (0.6) does not outweigh the primary (0.9).
+    assert as_of([release, *same_publisher], "other") == "model_release"
+    # Two different publishers (1.2) do.
+    two_publishers = [same_publisher[0], _discovered("https://www.reuters.com/x", "policy", 3)]
+    assert as_of([release, *two_publishers], "other") == "policy"
+    assert select.independent_sources([release, *same_publisher]) == 2
+    assert select.independent_sources([release, *two_publishers]) == 3

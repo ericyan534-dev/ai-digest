@@ -18,6 +18,7 @@ from aidigest.ranking.editorial import (
     card,
     checklists,
     load_policy,
+    offer,
     rank_list,
 )
 from tests.ranking_fakes import FakeLLM, member, scored, shown
@@ -369,3 +370,43 @@ async def test_a_propagating_error_cancels_sibling_calls() -> None:
     await asyncio.sleep(0.1)
     assert len(started) > 1
     assert finished == []
+
+
+def test_offer_adds_forced_events_in_fused_order_up_to_the_cap() -> None:
+    n = tuning.RANK_LIST_MAX + 10
+    events = [scored(f"x{k:03d}", 1.0 - k / 1000) for k in range(n)]
+    late = [f"x{k:03d}" for k in range(tuning.RANK_LIST_SIZE, n)]
+    offered = offer(events, forced={late[3], late[1]})
+    assert offered[: tuning.RANK_LIST_SIZE] == [f"x{k:03d}" for k in range(tuning.RANK_LIST_SIZE)]
+    assert offered[tuning.RANK_LIST_SIZE :] == [late[1], late[3]]
+    assert len(offer(events, forced=set(late))) == tuning.RANK_LIST_MAX
+
+
+def test_card_counts_independent_sources() -> None:
+    members = [member("src-a", "primary"), member("src-b", "report"),
+               member("src-c", "recap"), member("src-b", "discussion", item_id="b2")]  # fmt: skip
+    text = card(scored("ev", 0.5), members)
+    # src-a and src-b carry it; the recap and the discussion do not count
+    assert "sources carrying it: 2" in text
+    assert "independent outlets besides the primary: 1" in text
+
+
+def test_forced_events_beyond_the_cap_go_strongest_first() -> None:
+    n = tuning.RANK_LIST_SIZE
+    top = [scored(f"t{k:02d}", 1.0 - k / 1000) for k in range(n)]
+    # lower fused than every top event; strength does not follow fused order
+    weak = scored("weak", 0.1, strength=0.2)
+    strong = scored("strong", 0.05, strength=0.9)
+    tie_few = scored("tie-few", 0.09, strength=0.5)
+    tie_many = scored("tie-many", 0.08, strength=0.5)
+    events = [*top, weak, strong, tie_few, tie_many]
+    forced = {"weak": 5, "strong": 2, "tie-few": 2, "tie-many": 4}
+    assert offer(events, forced)[n:] == ["strong", "tie-many", "tie-few", "weak"]
+
+
+def test_checklist_prompt_points_independent_outlets_at_the_card_line() -> None:
+    from aidigest.ranking.prompts import EVENT_CHECKLIST, load_prompt
+
+    prompt = load_prompt(EVENT_CHECKLIST)
+    definition = next(x for x in prompt.splitlines() if x.startswith("- `independent_outlets`"))
+    assert "`independent outlets besides the primary`" in definition

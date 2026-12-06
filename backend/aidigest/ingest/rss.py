@@ -19,16 +19,21 @@ from aidigest.ingest._feed import (
 )
 from aidigest.ingest._health import note_error
 from aidigest.ingest._util import log
+from aidigest.ingest.discovery import read_entry
 from aidigest.models import Family, Item
 
 
 class RSSAdapter:
     """Adapter over a single RSS/Atom feed."""
 
-    def __init__(self, *, name: str, url: str, family: Family) -> None:
+    def __init__(
+        self, *, name: str, url: str, family: Family, discovery: bool = False
+    ) -> None:
         self.name = name
         self.url = url
         self.family = family
+        # A discovery feed points at articles; each entry becomes the article itself.
+        self.discovery = discovery
 
     async def fetch(self, since: datetime) -> list[Item]:
         """Return AI feed entries published at-or-after `since`. Never raises."""
@@ -47,6 +52,15 @@ class RSSAdapter:
                     continue
                 url = entry.get("link") or None
                 body = entry_text(entry)
+                raw: dict[str, str | None] = {"feed": self.url}
+                if self.discovery:
+                    found = read_entry(entry, self.url)
+                    if found is None:
+                        note_error(f"{self.name}: no article link in entry {url}")
+                    else:
+                        title, body = found.title or title, found.text
+                        raw = {"feed": self.url, "via": url, "publisher": found.publisher}
+                        url = found.url
                 items.append(
                     Item.create(
                         source=self.name,
@@ -56,7 +70,7 @@ class RSSAdapter:
                         author=entry_author(entry),
                         published_at=published,
                         raw_text=body,
-                        raw={"feed": self.url},
+                        raw=raw,
                     )
                 )
             except Exception as exc:

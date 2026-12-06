@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,12 @@ from aidigest.ranking.replies import (
     reply_number,
     run_all,
 )
-from aidigest.ranking.signals import Member, engagement_value
+from aidigest.ranking.signals import (
+    Member,
+    engagement_value,
+    independent_sources,
+    outlets_besides_primary,
+)
 
 logger = logging.getLogger("aidigest.ranking.editorial")
 
@@ -97,6 +103,13 @@ class RankResult:
 
 
 # ------------------------------------------------------------------- cards
+def _primary_member(scored: ScoredEvent, members: list[Member]) -> Member | None:
+    """The event's primary item, else its first primary-role member, else None."""
+    pid = scored.event.primary_item_id
+    by_id = next((m for m in members if m.item.id == pid), None)
+    return by_id or next((m for m in members if m.role == "primary"), None)
+
+
 def _primary_fact(scored: ScoredEvent, members: list[Member]) -> str:
     """The primary item's fact; else the first primary member's; else the first stated fact."""
     pid = scored.event.primary_item_id
@@ -140,6 +153,9 @@ def card(scored: ScoredEvent, members: list[Member]) -> str:
             f"type: {event.event_type} (topic: {event.topic})",
             f"date: {when.isoformat()}",
             f"sources: {sources}",
+            f"sources carrying it: {independent_sources(members)}",
+            f"independent outlets besides the primary: "
+            f"{outlets_besides_primary(members, _primary_member(scored, members))}",
             f"fact: {_primary_fact(scored, members) or '(none)'}",
             f"engagement: {engagement}",
             f"follow-up: {follow_up}",
@@ -282,8 +298,9 @@ async def rank_list(
     policy: str,
     shuffles: int = tuning.RANK_SHUFFLES,
     seed: int | str | None = None,
+    forced: Mapping[str, int] | Collection[str] = (),
 ) -> RankResult:
-    """Order the top events by fused score as the model judges them, over shuffled calls.
+    """Order the offered events (see ``offer``) as the model judges them, over shuffled calls.
 
     ``seed`` fixes the card orders; pass the issue date (for example
     ``"2026-12-05"``) so each day gets its own orders and a re-run repeats them.
@@ -292,14 +309,12 @@ async def rank_list(
     orders. The usable replies are merged with ``borda``; ``quiet_votes``
     counts the usable replies that found nothing worth leading.
     """
-    top = sorted(scored, key=lambda s: (-s.fused, -s.event.first_seen_at.timestamp(), s.event.id))[
-        : tuning.RANK_LIST_SIZE
-    ]
-    offered = [s.event.id for s in top]
+    offered = offer(scored, forced)
     if not offered:
         return RankResult()
     if seed is None:
-        seed = max(s.event.first_seen_at for s in top).date().isoformat()
+        by_id = {s.event.id: s for s in scored}
+        seed = max(by_id[eid].event.first_seen_at for eid in offered).date().isoformat()
 
     async def run(i: int) -> tuple[list[str], bool] | None:
         shown = list(offered)
@@ -320,6 +335,28 @@ async def rank_list(
     )
 
 
+def offer(scored: list[ScoredEvent], forced: Mapping[str, int] | Collection[str] = ()) -> list[str]:
+    """The events shown to the list ranking.
+
+    The top ``RANK_LIST_SIZE`` by fused score, then the ``forced`` events not
+    among them (widely carried or authoritative news that fusion placed lower),
+    up to ``RANK_LIST_MAX`` in all. Forced events are taken strongest first,
+    then by their source count when ``forced`` maps ids to it, then fused order.
+    """
+    ordered = sorted(
+        scored, key=lambda s: (-s.fused, -s.event.first_seen_at.timestamp(), s.event.id)
+    )
+    top = [s.event.id for s in ordered[: tuning.RANK_LIST_SIZE]]
+    chosen = set(top)
+    counts = forced if isinstance(forced, Mapping) else {}
+    position = {s.event.id: i for i, s in enumerate(ordered)}
+    extra = sorted(
+        (s for s in ordered if s.event.id in forced and s.event.id not in chosen),
+        key=lambda s: (-s.strength, -counts.get(s.event.id, 0), position[s.event.id]),
+    )
+    return (top + [s.event.id for s in extra])[: max(tuning.RANK_LIST_MAX, len(top))]
+
+
 def load_policy(path: str | None = None) -> str:
     """The headline policy text, from ``path`` or the shipped ``headline_policy.md``."""
     policy_path = Path(path) if path else _DEFAULT_POLICY_PATH
@@ -338,5 +375,6 @@ __all__ = [
     "card",
     "checklists",
     "load_policy",
+    "offer",
     "rank_list",
 ]

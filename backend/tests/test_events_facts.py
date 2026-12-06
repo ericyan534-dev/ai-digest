@@ -105,6 +105,12 @@ def test_rule_aggregator_is_recap() -> None:
     assert (out.relevant, out.kind, out.method) == (True, "recap", "rule")
 
 
+def test_a_discovery_item_is_read_by_the_model_like_any_article() -> None:
+    item = _item("t1", source="rss:techmeme", family=Family.META,
+                 title="Nvidia is reevaluating some Taiwan product shipments")  # fmt: skip
+    assert facts.rule_facts(item) is None
+
+
 def test_newsletter_round_up_posts_are_recaps_by_rule() -> None:
     ainews = _item("ln1", source="rss:latent-space", family=Family.META,
                    title="[AINews] Three labs ship agents")  # fmt: skip

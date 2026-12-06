@@ -49,6 +49,12 @@ CARD_FACT_MAX_CHARS = 300
 
 # List ranking: events offered to the model and independent shuffled calls.
 RANK_LIST_SIZE = 40
+# Widely carried or authoritative events outside that top are also offered, up
+# to this many events in all.
+RANK_LIST_MAX = 60
+FORCED_MIN_SOURCES = 2  # independent non-recap sources
+FORCED_TYPES = frozenset({"model_release", "funding", "policy", "incident"})
+FORCED_MIN_AUTHORITY = 0.8  # for an event of a forced type
 RANK_SHUFFLES = 3
 
 # Day tier: history needed before percentiles are trusted, and the cut-offs.
@@ -85,10 +91,12 @@ PAPERS_MIN_PICKS = 5
 
 # Selection: how the ranked day is assembled.
 PAPER_AS_NEWS_BREADTH = 0.6  # a paper this widely covered also competes as news
-CHECKLIST_TOP = 60  # events, by fused score, that get a checklist
 TOP_STORIES = 5
 TOP_MIN_STRENGTH = 0.35  # a top story needs at least this signal strength
-BRIEF_COUNT = 12
+BRIEFS = 14
+# The first briefs follow the list ranking's order after the top stories; the
+# rest come from the personal rerank.
+BRIEF_EDITORIAL = 8
 PULSE_COUNT = 3
 
 # An event whose primary item was published this long before the window start

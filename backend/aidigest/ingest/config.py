@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from aidigest.models import Family
 
@@ -58,6 +58,9 @@ class SourceSpec(BaseModel):
     critical: bool = False
     authority: float = 0.5
     aggregator: bool = False
+    # A curated headline feed whose entries point at the articles they are about:
+    # each entry becomes that article, and counts as pickup for its event.
+    discovery: bool = False
     public: bool = True
     max_quote_chars: int = 280
     terms: str = ""
@@ -75,6 +78,12 @@ class SourceSpec(BaseModel):
             except re.error as exc:
                 raise ValueError(f"not a valid regular expression: {exc}") from exc
         return value
+
+    @model_validator(mode="after")
+    def _not_both(self) -> SourceSpec:
+        if self.aggregator and self.discovery:
+            raise ValueError("a source cannot be both aggregator and discovery")
+        return self
 
     def is_recap_title(self, title: str) -> bool:
         """True when ``title`` is one of this source's round-up posts."""

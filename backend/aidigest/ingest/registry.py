@@ -31,7 +31,12 @@ from aidigest.models import Item
 
 
 def _rss(spec: SourceSpec) -> Adapter:
-    return RSSAdapter(name=spec.name, url=spec.params["url"], family=spec.family)
+    return RSSAdapter(
+        name=spec.name,
+        url=spec.params["url"],
+        family=spec.family,
+        discovery=spec.discovery,
+    )
 
 
 def _arxiv(spec: SourceSpec) -> Adapter:

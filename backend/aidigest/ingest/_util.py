@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from datetime import UTC, datetime
+from html import unescape
 
 from dateutil import parser as date_parser
 
@@ -80,15 +81,7 @@ def html_to_text(html: str | None, *, max_len: int = 4000) -> str:
     if not html:
         return ""
     text = _TAG.sub(" ", html)
-    text = (
-        text.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", '"')
-        .replace("&#39;", "'")
-    )
-    text = _WS.sub(" ", text).strip()
+    text = _WS.sub(" ", unescape(text)).strip()
     return text[:max_len]
 
 
